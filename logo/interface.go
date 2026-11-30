@@ -6,6 +6,7 @@ import (
 	"image/draw"
 	"os"
 	"strconv"
+	"strings"
 	"fde_ctrl/logger"
 	"os/exec"
 
@@ -58,6 +59,36 @@ func setDensity(density int) {
 	} else {
 		logger.Warn("set density %d success\n", density)
 	}
+}
+
+const waydroidDataKey = `session_defaults["waydroid_data"]`
+
+// shouldSkipDensity 读取 waydroid 配置中的 waydroid_data 路径，
+// 末尾为 openfde17 时不再设置 density；openfde、openfde14 等仍按原逻辑设置。
+func shouldSkipDensity() bool {
+	const configFile = "/usr/lib/waydroid/tools/config/__init__.py"
+	data, err := os.ReadFile(configFile)
+	if err != nil {
+		logger.Warn("read_waydroid_config_for_density_failed", err)
+		return false
+	}
+
+	lines := strings.Split(string(data), "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(strings.TrimSpace(line), waydroidDataKey) {
+			continue
+		}
+
+		expr := strings.TrimSpace(line)
+		for j := i + 1; j < len(lines) && strings.HasSuffix(strings.TrimSpace(expr), `\`); j++ {
+			expr = strings.TrimSuffix(strings.TrimSpace(expr), `\`) + " " + strings.TrimSpace(lines[j])
+		}
+
+		value := strings.TrimRight(strings.TrimSpace(expr), `"'`)
+		logger.Info("waydroid_data_for_density", value)
+		return strings.HasSuffix(value, "openfde17")
+	}
+	return false
 }
 
 const ENV_OPENFDE_UPGRADING = "OPENFDE_UPGRADING"
