@@ -204,7 +204,7 @@ func (impl XserverAppImpl) startAppHandle(c *gin.Context) {
 	}
 	// 耗时打点（临时）：与 Android 侧 FdeBench 的 click/bound 对比，量化 HTTP 往返占比。
 	recvMs := time.Now().UnixMilli()
-	logger.Info("start_app_recv", request.App, request.Display, recvMs)
+	logger.Info("start_app_recv", request.App + " "+ request.Display + " " + strconv.FormatInt(recvMs, 10))
 	if request.Display == FDE_DISPLAY {
 		// Check whether the xserver is really alive by connecting to its unix
 		// socket. pgrep -f scans all of /proc (~170ms on this machine) and stat
@@ -226,7 +226,7 @@ func (impl XserverAppImpl) startAppHandle(c *gin.Context) {
 		return
 	}
 	doneMs := time.Now().UnixMilli()
-	logger.Info("start_app_done", request.App, doneMs, "cost_ms", doneMs-recvMs)
+	logger.Info("start_app_done", request.App + " " + request.Display + " " + strconv.FormatInt(doneMs, 10) + " cost_ms " + strconv.FormatInt(doneMs-recvMs, 10))
 	response.Response(c, startAppResponse{
 		Port: request.Display,
 	})
