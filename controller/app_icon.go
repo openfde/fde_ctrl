@@ -1,14 +1,17 @@
 package controller
 
 import (
+	"context"
 	"io/fs"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-ini/ini"
 )
@@ -49,7 +52,7 @@ var sizeDirPattern = regexp.MustCompile(`^(\d+)(?:x(\d+))?(?:@(\d+)x)?$`)
 
 func newIconResolver(pixmapDirs []string) *iconResolver {
 	logicalSize := envPositiveInt("FDE_ICON_SIZE", 64)
-	scale := envIconScale()
+	scale := detectIconScale()
 	return &iconResolver{
 		logicalSize: logicalSize,
 		scale:       scale,
@@ -190,28 +193,90 @@ func (d iconDirectory) distance(logicalSize int, targetPx int) int64 {
 
 func buildIconDirectories() []iconDirectory {
 	roots := iconThemeRoots()
-	dirs := make([]iconDirectory, 0, len(roots)*16)
-	themeRank := 0
+	themePaths, themeNames := collectThemePaths(roots)
+	themeOrder := buildThemeOrder(themeNames, themePaths)
+	rankOf := make(map[string]int, len(themeOrder))
+	for index, name := range themeOrder {
+		rankOf[name] = index
+	}
+
+	dirs := make([]iconDirectory, 0, len(themeNames)*16)
+	for index, name := range themeNames {
+		themeRank, ok := rankOf[name]
+		if !ok {
+			themeRank = len(themeOrder) + index
+		}
+		themePath := themePaths[name]
+		themeDirs := directoriesFromIndex(themePath, themeRank)
+		if len(themeDirs) == 0 {
+			themeDirs = directoriesByWalking(themePath, themeRank)
+		}
+		dirs = append(dirs, themeDirs...)
+	}
+	return dedupeIconDirectories(dirs)
+}
+
+func collectThemePaths(roots []string) (map[string]string, []string) {
+	paths := make(map[string]string)
+	names := make([]string, 0, len(roots)*16)
 	for _, root := range roots {
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			continue
 		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 		for _, entry := range entries {
 			if !entry.IsDir() {
 				continue
 			}
-			themePath := filepath.Join(root, entry.Name())
-			themeDirs := directoriesFromIndex(themePath, themeRank)
-			if len(themeDirs) == 0 {
-				themeDirs = directoriesByWalking(themePath, themeRank)
+			name := entry.Name()
+			if _, exists := paths[name]; exists {
+				continue
 			}
-			dirs = append(dirs, themeDirs...)
-			themeRank++
+			paths[name] = filepath.Join(root, name)
+			names = append(names, name)
 		}
 	}
-	return dedupeIconDirectories(dirs)
+	sort.Strings(names)
+	return paths, names
+}
+
+func buildThemeOrder(names []string, paths map[string]string) []string {
+	order := make([]string, 0, len(names))
+	seen := make(map[string]bool, len(names))
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		if _, exists := paths[name]; !exists {
+			return
+		}
+		seen[name] = true
+		order = append(order, name)
+	}
+
+	var walk func(string)
+	walk = func(name string) {
+		if _, exists := paths[name]; !exists {
+			return
+		}
+		if !seen[name] {
+			add(name)
+		}
+		for _, parent := range themeInherits(paths[name]) {
+			walk(parent)
+		}
+	}
+	walk(detectDesktopTheme())
+	if !seen["hicolor"] {
+		add("hicolor")
+	}
+	for _, name := range names {
+		if !seen[name] {
+			add(name)
+		}
+	}
+	return order
 }
 
 func directoriesFromIndex(themePath string, themeRank int) []iconDirectory {
@@ -408,20 +473,115 @@ func envPositiveInt(key string, fallback int) int {
 	return fallback
 }
 
-func envIconScale() float64 {
-	for _, key := range []string{"FDE_ICON_SCALE", "QT_SCALE_FACTOR", "GDK_SCALE"} {
-		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
-			if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed > 0 {
-				return parsed
+func detectIconScale() float64 {
+	if value := envFloat("FDE_ICON_SCALE"); value > 0 {
+		return value
+	}
+
+	scale := 1.0
+	update := func(value float64) {
+		if value > scale {
+			scale = value
+		}
+	}
+	for _, key := range []string{"QT_SCALE_FACTOR", "GDK_SCALE"} {
+		if value := envFloat(key); value > 1 {
+			update(value)
+		}
+	}
+	if dpi := x11DPI(); dpi > 96 {
+		update(dpi / 96)
+	}
+	gsettings := [][2]string{
+		{"org.gnome.desktop.interface", "scaling-factor"},
+		{"org.mate.interface", "window-scaling-factor"},
+	}
+	for _, setting := range gsettings {
+		if output, ok := runWithTimeout(500*time.Millisecond, "gsettings", "get", setting[0], setting[1]); ok {
+			if value := parseFloatToken(output); value > 1 {
+				update(value)
 			}
 		}
 	}
-	if value := strings.TrimSpace(os.Getenv("FDE_ICON_DPI")); value != "" {
-		if dpi, err := strconv.ParseFloat(value, 64); err == nil && dpi > 0 {
-			return dpi / 96
+	if value := kdeScaleFactor(); value > 1 {
+		update(value)
+	}
+	return scale
+}
+
+func envFloat(key string) float64 {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return 0
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil || parsed <= 0 {
+		return 0
+	}
+	return parsed
+}
+
+func x11DPI() float64 {
+	if os.Getenv("DISPLAY") == "" {
+		return 0
+	}
+	output, ok := runWithTimeout(800*time.Millisecond, "xrdb", "-query")
+	if !ok {
+		return 0
+	}
+	for _, line := range strings.Split(output, "\n") {
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 || !strings.EqualFold(strings.TrimSpace(parts[0]), "Xft.dpi") {
+			continue
+		}
+		value, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		if err == nil && value > 0 {
+			return value
 		}
 	}
-	return 1
+	return 0
+}
+
+func parseFloatToken(output string) float64 {
+	fields := strings.Fields(output)
+	for i := len(fields) - 1; i >= 0; i-- {
+		token := strings.ReplaceAll(strings.Trim(fields[i], "()"), ",", ".")
+		if value, err := strconv.ParseFloat(token, 64); err == nil && value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
+func kdeScaleFactor() float64 {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0
+	}
+	cfg, err := ini.Load(filepath.Join(home, ".config", "kdeglobals"))
+	if err != nil {
+		return 0
+	}
+	section, err := cfg.GetSection("KScreen")
+	if err != nil {
+		return 0
+	}
+	value := section.Key("ScaleFactor").String()
+	value, err = strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(value), ",", "."), 64)
+	if err != nil || value <= 0 {
+		return 0
+	}
+	return value
+}
+
+func runWithTimeout(timeout time.Duration, name string, args ...string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, name, args...).Output()
+	if err != nil {
+		return "", false
+	}
+	return string(output), true
 }
 
 func iconExtensions(iconName string) []string {
