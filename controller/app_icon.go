@@ -566,8 +566,8 @@ func kdeScaleFactor() float64 {
 	if err != nil {
 		return 0
 	}
-	value := section.Key("ScaleFactor").String()
-	value, err = strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(value), ",", "."), 64)
+	raw := section.Key("ScaleFactor").String()
+	value, err := strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(raw), ",", "."), 64)
 	if err != nil || value <= 0 {
 		return 0
 	}
