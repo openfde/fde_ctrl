@@ -209,7 +209,10 @@ func (impls *LinuxApps) ScanDesktopHandler(c *gin.Context) {
 
 func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, withAndroid bool) {
 	resolver := newIconResolver(iconOtherPathList)
-	filepath.Walk(desktopEntryPath, impls.visitDesktopEntries)
+	applyBlacklist := strings.Contains(desktopEntryPath, baseDir)
+	filepath.Walk(desktopEntryPath, func(path string, info fs.FileInfo, err error) error {
+		return impls.visitDesktopEntries(path, info, err, applyBlacklist)
+	})
 
 	var filteredApps Apps
 	for index, app := range *impls {
@@ -258,7 +261,7 @@ func (impl *AppImpl) loadIcon(path, iconType string) error {
 }
 
 // 递归访问指定目录下的所有文件和子目录
-func (impl *Apps) visitDesktopEntries(path string, info fs.FileInfo, err error) error {
+func (impl *Apps) visitDesktopEntries(path string, info fs.FileInfo, err error, applyBlacklist bool) error {
 	if err != nil {
 		logger.Error("visit_lstat_desktop_file", path, err)
 		return nil
@@ -313,7 +316,7 @@ func (impl *Apps) visitDesktopEntries(path string, info fs.FileInfo, err error) 
 	if strings.EqualFold(strings.TrimSpace(noDisplay), "true") || strings.EqualFold(strings.TrimSpace(hidden), "true") {
 		return nil
 	}
-	if isKylinDesktop() && kylinHiddenDesktopEntries[filepath.Base(path)] {
+	if applyBlacklist && isKylinDesktop() && kylinHiddenDesktopEntries[filepath.Base(path)] {
 		return nil
 	}
 	*impl = append(*impl, AppImpl{

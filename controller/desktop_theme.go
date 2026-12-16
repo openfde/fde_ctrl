@@ -21,7 +21,6 @@ var kylinHiddenDesktopEntries = map[string]bool{
 	"im-config.desktop":                       true,
 	"fcitx.desktop":                           true,
 	"fcitx-configtool.desktop":                true,
-	"onboard.desktop":                         true,
 	"onboard-settings.desktop":                true,
 	"info.desktop":                            true,
 	"ukui-power-preferences.desktop":          true,
