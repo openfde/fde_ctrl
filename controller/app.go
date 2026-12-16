@@ -250,13 +250,17 @@ func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, wit
 }
 
 func (impl *AppImpl) loadIcon(path, iconType string) error {
-	data, err := os.ReadFile(path)
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil || realPath == "" {
+		realPath = path
+	}
+	data, err := os.ReadFile(realPath)
 	if err != nil {
 		return err
 	}
 	impl.Icon = base64.StdEncoding.EncodeToString(data)
 	impl.IconType = iconType
-	impl.IconPath = path
+	impl.IconPath = realPath
 	return nil
 }
 
