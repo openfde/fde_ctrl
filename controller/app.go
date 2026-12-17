@@ -208,7 +208,8 @@ func (impls *LinuxApps) ScanDesktopHandler(c *gin.Context) {
 }
 
 func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, withAndroid bool) {
-	resolver := newIconResolver(iconOtherPathList)
+	fastResolver := newFastIconResolver(iconOtherPathList)
+	var fullResolver *iconResolver
 	applyBlacklist := strings.Contains(desktopEntryPath, baseDir)
 	filepath.Walk(desktopEntryPath, func(path string, info fs.FileInfo, err error) error {
 		return impls.visitDesktopEntries(path, info, err, applyBlacklist)
@@ -219,7 +220,13 @@ func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, wit
 		if !withAndroid && strings.Contains(app.Path, "fde_launch") {
 			continue
 		}
-		path, iconType, found := resolver.find(app.IconPath)
+		path, iconType, found := fastResolver.find(app.IconPath)
+		if !found {
+			if fullResolver == nil {
+				fullResolver = newIconResolver(iconOtherPathList)
+			}
+			path, iconType, found = fullResolver.find(app.IconPath)
+		}
 		if !found {
 			continue
 		}

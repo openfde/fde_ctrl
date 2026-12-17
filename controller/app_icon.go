@@ -41,25 +41,113 @@ type iconCandidate struct {
 }
 
 type iconResolver struct {
-	logicalSize int
-	scale       float64
-	targetPx    int
-	dirs        []iconDirectory
-	pixmapDirs  []string
+	logicalSize   int
+	scale         float64
+	targetPx      int
+	dirs          []iconDirectory
+	pixmapDirs    []string
+	primaryDirs   []iconDirectory
+	primaryIndex  map[string][]iconCandidate
+	fallbackDirs  []iconDirectory
+	fallbackIndex map[string][]iconCandidate
+	fallbackBuilt bool
 }
 
 var sizeDirPattern = regexp.MustCompile(`^(\d+)(?:x(\d+))?(?:@(\d+)x)?$`)
 
+var iconExtensionOrder = map[string]int{
+	".png":  0,
+	".svg":  1,
+	".xpm":  2,
+	".jpg":  3,
+	".jpeg": 4,
+	".svgz": 5,
+}
+
+var fastIconThemes = []string{
+	"ukui-icon-theme-default",
+	"bloom",
+	"hicolor",
+	"gnome",
+	"bloom-dark",
+	"Papirus",
+}
+
+var fastIconSubdirs = []string{
+	"64x64/apps",
+	"scalable/apps",
+	"apps/64",
+	"places/64",
+	"devices/64",
+}
+
 func newIconResolver(pixmapDirs []string) *iconResolver {
 	logicalSize := envPositiveInt("FDE_ICON_SIZE", 64)
 	scale := detectIconScale()
-	return &iconResolver{
+	resolver := &iconResolver{
 		logicalSize: logicalSize,
 		scale:       scale,
 		targetPx:    int(math.Round(float64(logicalSize) * scale)),
 		dirs:        buildIconDirectories(),
 		pixmapDirs:  dedupeStrings(pixmapDirs),
 	}
+	for _, dir := range resolver.dirs {
+		if dir.matches(resolver.logicalSize, resolver.scale) {
+			resolver.primaryDirs = append(resolver.primaryDirs, dir)
+		} else {
+			resolver.fallbackDirs = append(resolver.fallbackDirs, dir)
+		}
+	}
+	resolver.primaryIndex = buildIconIndex(resolver, resolver.primaryDirs, false)
+	return resolver
+}
+
+func newFastIconResolver(pixmapDirs []string) *iconResolver {
+	logicalSize := envPositiveInt("FDE_ICON_SIZE", 64)
+	scale := detectIconScale()
+	resolver := &iconResolver{
+		logicalSize:   logicalSize,
+		scale:         scale,
+		targetPx:      int(math.Round(float64(logicalSize) * scale)),
+		pixmapDirs:    dedupeStrings(pixmapDirs),
+		fallbackBuilt: true,
+	}
+	for _, dir := range fastIconDirectories() {
+		if dir.matches(logicalSize, scale) {
+			resolver.primaryDirs = append(resolver.primaryDirs, dir)
+		}
+	}
+	resolver.primaryIndex = buildIconIndex(resolver, resolver.primaryDirs, false)
+	return resolver
+}
+
+func fastIconDirectories() []iconDirectory {
+	themePaths, _ := collectThemePaths(iconThemeRoots())
+	dirs := make([]iconDirectory, 0, len(fastIconThemes)*len(fastIconSubdirs))
+	seen := make(map[string]bool, len(fastIconThemes)*len(fastIconSubdirs))
+	for themeRank, themeName := range fastIconThemes {
+		themePath, exists := themePaths[themeName]
+		if !exists {
+			continue
+		}
+		for dirOrder, subdir := range fastIconSubdirs {
+			meta := inferIconDirectory(subdir)
+			if meta == nil {
+				continue
+			}
+			path := filepath.Join(themePath, filepath.FromSlash(subdir))
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			meta.path = path
+			meta.subdir = subdir
+			meta.themeRank = themeRank
+			meta.dirOrder = dirOrder
+			dirs = append(dirs, *meta)
+		}
+	}
+	return dirs
 }
 
 func (r *iconResolver) find(iconName string) (string, string, bool) {
@@ -76,32 +164,20 @@ func (r *iconResolver) find(iconName string) (string, string, bool) {
 
 	exts := iconExtensions(iconName)
 	base := trimIconExtension(iconName)
-	candidates := make([]iconCandidate, 0, len(r.dirs)*len(exts)+len(r.pixmapDirs)*len(exts))
 
+	var candidates []iconCandidate
 	if strings.Contains(base, "/") {
-		candidates = append(candidates, r.pixmapCandidates(base, exts)...)
+		candidates = r.pixmapCandidates(base, exts)
 	} else {
-		for _, dir := range r.dirs {
-			exact := dir.matches(r.logicalSize, r.scale)
-			distance := dir.distance(r.logicalSize, r.targetPx)
-			for extOrder, ext := range exts {
-				path := filepath.Join(dir.path, base+ext)
-				if !isRegularFile(path) {
-					continue
-				}
-				candidates = append(candidates, iconCandidate{
-					path:      path,
-					ext:       strings.ToLower(ext),
-					exact:     exact,
-					distance:  distance,
-					vector:    isVectorIcon(ext),
-					extOrder:  extOrder,
-					themeRank: dir.themeRank,
-					dirOrder:  dir.dirOrder,
-				})
-			}
+		allowedExts := make(map[string]bool, len(exts))
+		for _, ext := range exts {
+			allowedExts[strings.ToLower(ext)] = true
 		}
-		candidates = append(candidates, r.pixmapCandidates(base, exts)...)
+		candidates = filterIconCandidates(r.primaryIndex, base, allowedExts)
+		if len(candidates) == 0 {
+			r.ensureFallbackIndex()
+			candidates = filterIconCandidates(r.fallbackIndex, base, allowedExts)
+		}
 	}
 
 	if len(candidates) == 0 {
@@ -214,6 +290,76 @@ func buildIconDirectories() []iconDirectory {
 		dirs = append(dirs, themeDirs...)
 	}
 	return dedupeIconDirectories(dirs)
+}
+
+func buildIconIndex(resolver *iconResolver, dirs []iconDirectory, includePixmaps bool) map[string][]iconCandidate {
+	index := make(map[string][]iconCandidate, 4096)
+	addDirectory := func(dirPath string, dir iconDirectory, pixmap bool) {
+		entries, err := os.ReadDir(dirPath)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(entry.Name()))
+			extOrder, ok := iconExtensionOrder[ext]
+			if !ok {
+				continue
+			}
+			name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+			if name == "" {
+				continue
+			}
+			candidate := iconCandidate{
+				path:     filepath.Join(dirPath, entry.Name()),
+				ext:      ext,
+				vector:   isVectorIcon(ext),
+				extOrder: extOrder,
+			}
+			if pixmap {
+				candidate.exact = false
+				candidate.distance = int64(1) << 62
+				candidate.themeRank = math.MaxInt32
+				candidate.dirOrder = extOrder
+			} else {
+				candidate.exact = dir.matches(resolver.logicalSize, resolver.scale)
+				candidate.distance = dir.distance(resolver.logicalSize, resolver.targetPx)
+				candidate.themeRank = dir.themeRank
+				candidate.dirOrder = dir.dirOrder
+			}
+			index[name] = append(index[name], candidate)
+		}
+	}
+	for _, dir := range dirs {
+		addDirectory(dir.path, dir, false)
+	}
+	if includePixmaps {
+		for _, dir := range resolver.pixmapDirs {
+			addDirectory(dir, iconDirectory{}, true)
+		}
+	}
+	return index
+}
+
+func (r *iconResolver) ensureFallbackIndex() {
+	if r.fallbackBuilt {
+		return
+	}
+	r.fallbackIndex = buildIconIndex(r, r.fallbackDirs, true)
+	r.fallbackBuilt = true
+}
+
+func filterIconCandidates(index map[string][]iconCandidate, name string, allowedExts map[string]bool) []iconCandidate {
+	indexed := index[name]
+	candidates := make([]iconCandidate, 0, len(indexed))
+	for _, candidate := range indexed {
+		if allowedExts[candidate.ext] {
+			candidates = append(candidates, candidate)
+		}
+	}
+	return candidates
 }
 
 func collectThemePaths(roots []string) (map[string]string, []string) {
