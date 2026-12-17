@@ -162,11 +162,29 @@ func (r *iconResolver) lookupByName(name string) string {
 			})
 		}
 	}
-	if path := r.walkIndex[name]; path != "" {
+	base := strings.TrimSuffix(name, filepath.Ext(name))
+	if path := r.walkIndex[base]; path != "" {
 		return path
 	}
-	if ext := filepath.Ext(name); ext != "" {
-		return r.walkIndex[strings.TrimSuffix(name, ext)]
+	// The old reader matched with strings.Contains(path, Icon=), so an Icon=
+	// value that is only a substring of the file name (e.g. "qaxbrowser"
+	// matching "qaxbrowser-safe.png") used to resolve. Reproduce that here,
+	// preferring the closest (shortest) key to avoid unrelated matches.
+	best := ""
+	for key := range r.walkIndex {
+		if strings.Contains(key, base) && (best == "" || len(key) < len(best)) {
+			best = key
+		}
+	}
+	if best == "" {
+		for key := range r.walkIndex {
+			if strings.Contains(base, key) && (best == "" || len(key) > len(best)) {
+				best = key
+			}
+		}
+	}
+	if best != "" {
+		return r.walkIndex[best]
 	}
 	return ""
 }
