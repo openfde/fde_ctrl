@@ -208,8 +208,7 @@ func (impls *LinuxApps) ScanDesktopHandler(c *gin.Context) {
 }
 
 func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, withAndroid bool) {
-	fastResolver := newFastIconResolver(iconOtherPathList)
-	var fullResolver *iconResolver
+	var fastResolver, fullResolver *iconResolver
 	applyBlacklist := strings.Contains(desktopEntryPath, baseDir)
 	filepath.Walk(desktopEntryPath, func(path string, info fs.FileInfo, err error) error {
 		return impls.visitDesktopEntries(path, info, err, applyBlacklist)
@@ -220,12 +219,26 @@ func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, wit
 		if !withAndroid && strings.Contains(app.Path, "fde_launch") {
 			continue
 		}
-		path, iconType, found := fastResolver.find(app.IconPath)
-		if !found {
-			if fullResolver == nil {
-				fullResolver = newIconResolver(iconOtherPathList)
+
+		var path, iconType string
+		var found bool
+		if filepath.IsAbs(app.IconPath) {
+			if isRegularFile(app.IconPath) {
+				path = app.IconPath
+				iconType = strings.ToLower(filepath.Ext(app.IconPath))
+				found = true
 			}
-			path, iconType, found = fullResolver.find(app.IconPath)
+		} else {
+			if fastResolver == nil {
+				fastResolver = newFastIconResolver(iconOtherPathList)
+			}
+			path, iconType, found = fastResolver.find(app.IconPath)
+			if !found {
+				if fullResolver == nil {
+					fullResolver = newIconResolver(iconOtherPathList)
+				}
+				path, iconType, found = fullResolver.find(app.IconPath)
+			}
 		}
 		if !found {
 			continue
