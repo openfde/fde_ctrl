@@ -226,7 +226,10 @@ func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, wit
 	iconPathList = append(iconPathList, iconOtherPathList...)
 
 	// 调用递归函数遍历目录下的所有文件
-	filepath.Walk(desktopEntryPath, impls.visitDesktopEntries)
+	applyBlacklist := strings.Contains(desktopEntryPath, baseDir)
+	filepath.Walk(desktopEntryPath, func(path string, info fs.FileInfo, err error) error {
+		return impls.visitDesktopEntries(path, info, err, applyBlacklist)
+	})
 	absPath := ""
 	// var filterApps *Apps
 	var filteredApps Apps
@@ -305,7 +308,11 @@ func (impl *AppImpl) readIconForApp(path string, info fs.FileInfo, err error) er
 		return nil
 	}
 
-	file, err := os.Open(path)
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil || realPath == "" {
+		realPath = path
+	}
+	file, err := os.Open(realPath)
 	if err != nil {
 		return err
 	}
@@ -322,12 +329,12 @@ func (impl *AppImpl) readIconForApp(path string, info fs.FileInfo, err error) er
 	if len(impl.IconType) == 0 && strings.Contains(path, "pixmaps") {
 		impl.IconType = ".png"
 	}
-	impl.IconPath = path
+	impl.IconPath = realPath
 	return nil
 }
 
 // 递归访问指定目录下的所有文件和子目录
-func (impl *Apps) visitDesktopEntries(path string, info fs.FileInfo, err error) error {
+func (impl *Apps) visitDesktopEntries(path string, info fs.FileInfo, err error, applyBlacklist bool) error {
 	if err != nil {
 		logger.Error("visit_lstat_desktop_file", path, err)
 		return nil
@@ -361,6 +368,9 @@ func (impl *Apps) visitDesktopEntries(path string, info fs.FileInfo, err error) 
 		return nil
 	}
 	if strings.Contains(noDisplay, "true") {
+		return nil
+	}
+	if applyBlacklist && isKylinDesktop() && kylinHiddenDesktopEntries[filepath.Base(path)] {
 		return nil
 	}
 	*impl = append(*impl, AppImpl{
