@@ -65,10 +65,12 @@ type iconTheme struct {
 // Parsed themes and resolved icon names are cached so the icon directories are
 // never walked and each icon name is resolved at most once per process.
 type iconResolver struct {
-	mu       sync.Mutex
-	themes   map[string]*iconTheme
-	chain    []string
-	resolved map[string]string
+	mu            sync.Mutex
+	themes        map[string]*iconTheme
+	chain         []string
+	resolved      map[string]string
+	walkIndex     map[string]string
+	walkIndexBuilt bool
 }
 
 var (
@@ -128,8 +130,53 @@ func (r *iconResolver) resolve(name string) string {
 			}
 		}
 	}
+	if path == "" {
+		// Last resort: icons installed under non-standard paths (e.g.
+		// hicolor/64/64/aps/) that index.theme and the UKUI fallback list
+		// do not declare. Built once on demand, then cached by name.
+		path = r.lookupByName(name)
+	}
 	r.resolved[name] = path
 	return path
+}
+
+// lookupByName builds a filename->path index of the icon roots the first time
+// an icon cannot be found by exact paths, then reuses it for all later misses.
+func (r *iconResolver) lookupByName(name string) string {
+	if !r.walkIndexBuilt {
+		r.walkIndexBuilt = true
+		r.walkIndex = make(map[string]string)
+		for _, root := range []string{iconThemeRoot, iconPixmapPath, iconKylinCenterPath} {
+			filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+				if err != nil || info == nil || info.IsDir() {
+					return nil
+				}
+				if !isIconExtension(filepath.Ext(path)) {
+					return nil
+				}
+				key := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+				if _, exists := r.walkIndex[key]; !exists {
+					r.walkIndex[key] = path
+				}
+				return nil
+			})
+		}
+	}
+	if path := r.walkIndex[name]; path != "" {
+		return path
+	}
+	if ext := filepath.Ext(name); ext != "" {
+		return r.walkIndex[strings.TrimSuffix(name, ext)]
+	}
+	return ""
+}
+
+func isIconExtension(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".svg", ".svgz", ".png", ".xpm", ".jpg", ".jpeg":
+		return true
+	}
+	return false
 }
 
 func (r *iconResolver) lookupTheme(name string) string {
