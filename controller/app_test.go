@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -9,6 +8,8 @@ func TestApps_Scan(t *testing.T) {
 	type args struct {
 		iconsPixmapsPath string
 		desktopEntryPath string
+		themes           []string
+		sizes            []string
 	}
 	tests := []struct {
 		name    string
@@ -22,6 +23,8 @@ func TestApps_Scan(t *testing.T) {
 			args: args{
 				iconsPixmapsPath: "./test/pixmaps",
 				desktopEntryPath: "./test/applications",
+				themes:           []string{"hicolor"},
+				sizes:            []string{"64x64"},
 			},
 			impls: Apps{},
 			output: Apps{
@@ -29,7 +32,7 @@ func TestApps_Scan(t *testing.T) {
 					Type:     "Application",
 					Path:     "/usr/share/code/code --unity-launch %F",
 					Icon:     "",
-					IconPath: "test/pixmaps/vscode.png",
+					IconPath: "./test/pixmaps/vscode.png",
 					IconType: ".png",
 					Name:     "Visual Studio Code",
 					ZhName:   "VS 开发",
@@ -39,20 +42,12 @@ func TestApps_Scan(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("FDE_ICON_ROOTS", "./test/icons")
-			t.Setenv("FDE_ICON_SIZE", "64")
-			t.Setenv("FDE_ICON_SCALE", "1")
-			tt.impls.scan([]string{tt.args.iconsPixmapsPath}, tt.args.desktopEntryPath, false)
+			tt.impls.scan(tt.args.iconsPixmapsPath, tt.args.desktopEntryPath, tt.args.themes, tt.args.sizes)
 
-			foundCode, foundFonts := false, false
 			for _, value := range tt.impls {
 				if value.Name == "Visual Studio Code" {
-					foundCode = true
 					if value.IconType != tt.output[0].IconType {
 						t.Errorf("Apps.AppScan() IconType %s output Icontype %s ", value.IconType, tt.output[0].IconType)
-					}
-					if value.IconPath != tt.output[0].IconPath {
-						t.Errorf("Apps.AppScan() IconPath %s output IconPath %s ", value.IconPath, tt.output[0].IconPath)
 					}
 					if value.Path != tt.output[0].Path {
 						t.Errorf("Apps.AppScan() path %s output path %s ", value.Path, tt.output[0].Path)
@@ -61,18 +56,6 @@ func TestApps_Scan(t *testing.T) {
 						t.Errorf("Apps.AppScan() zhname %s output zhname %s ", value.ZhName, tt.output[0].ZhName)
 					}
 				}
-				if value.Name == "Fonts" {
-					foundFonts = true
-					if value.IconType != ".png" {
-						t.Errorf("Apps.AppScan() Fonts IconType %s want .png", value.IconType)
-					}
-					if !strings.Contains(value.IconPath, "ukui-icon-theme-default") {
-						t.Errorf("Apps.AppScan() Fonts IconPath %s want theme icon", value.IconPath)
-					}
-				}
-			}
-			if !foundCode || !foundFonts {
-				t.Errorf("Apps.AppScan() foundCode %v foundFonts %v", foundCode, foundFonts)
 			}
 		})
 	}

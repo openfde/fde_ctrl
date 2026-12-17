@@ -208,28 +208,31 @@ func (impls *LinuxApps) ScanDesktopHandler(c *gin.Context) {
 }
 
 func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, withAndroid bool) {
-	resolver := newIconResolver(iconOtherPathList)
+	// 调用递归函数遍历目录下的所有文件
 	applyBlacklist := strings.Contains(desktopEntryPath, baseDir)
 	filepath.Walk(desktopEntryPath, func(path string, info fs.FileInfo, err error) error {
 		return impls.visitDesktopEntries(path, info, err, applyBlacklist)
 	})
 
+	resolver := getIconResolver()
 	var filteredApps Apps
-	for index, app := range *impls {
+	for index := range *impls {
+		app := &(*impls)[index]
 		if !withAndroid && strings.Contains(app.Path, "fde_launch") {
 			continue
 		}
-		path, iconType, found := resolver.find(app.IconPath)
-		if !found {
-			continue
-		}
-		if err := (*impls)[index].loadIcon(path, iconType); err != nil {
-			logger.Error("read_app_icon", path, err)
-			continue
-		}
-		filteredApps = append(filteredApps, (*impls)[index])
-	}
 
+		iconPath := ""
+		if filepath.IsAbs(app.IconPath) && filepath.Ext(app.IconPath) != "" {
+			// desktop 中给出绝对路径时直接读取，不再搜索任何图标目录
+			iconPath = app.IconPath
+		} else {
+			iconPath = resolver.resolveForApp(app.IconPath)
+		}
+		if iconPath != "" && app.readIconFromPath(iconPath) {
+			filteredApps = append(filteredApps, *app)
+		}
+	}
 	*impls = append((*impls)[:0])
 	for _, app := range filteredApps {
 		if !strings.Contains(desktopEntryPath, baseDir) {
@@ -247,21 +250,34 @@ func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, wit
 			*impls = append(*impls, app)
 		}
 	}
+	return
 }
 
-func (impl *AppImpl) loadIcon(path, iconType string) error {
+func (impl *AppImpl) readIconFromPath(path string) bool {
 	realPath, err := filepath.EvalSymlinks(path)
 	if err != nil || realPath == "" {
 		realPath = path
 	}
-	data, err := os.ReadFile(realPath)
+	file, err := os.Open(realPath)
 	if err != nil {
-		return err
+		return false
+	}
+	defer file.Close()
+
+	data, err := ioutil.ReadAll(file)
+	if err != nil {
+		return false
 	}
 	impl.Icon = base64.StdEncoding.EncodeToString(data)
-	impl.IconType = iconType
+	impl.IconType = filepath.Ext(realPath)
+	if impl.IconType == "" {
+		impl.IconType = filepath.Ext(path)
+	}
+	if impl.IconType == "" && strings.Contains(realPath, "pixmaps") {
+		impl.IconType = ".png"
+	}
 	impl.IconPath = realPath
-	return nil
+	return true
 }
 
 // 递归访问指定目录下的所有文件和子目录
@@ -317,7 +333,10 @@ func (impl *Apps) visitDesktopEntries(path string, info fs.FileInfo, err error, 
 	if strings.Contains(execPath, "run-phyfusion") {
 		return nil
 	}
-	if strings.EqualFold(strings.TrimSpace(noDisplay), "true") || strings.EqualFold(strings.TrimSpace(hidden), "true") {
+	if strings.Contains(noDisplay, "true") {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(hidden), "true") {
 		return nil
 	}
 	if applyBlacklist && isKylinDesktop() && kylinHiddenDesktopEntries[filepath.Base(path)] {
