@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	sectionApp    = "App"
 	sectonXserver = "Xserver"
 	fusionApp     = "FusingApp"
 )
@@ -26,7 +27,13 @@ type FusionApp struct {
 	CServerList []CServer
 }
 
+type App struct {
+	IconSizes  []string //16 x 16 default
+	IconThemes []string //hicolor
+}
+
 type Configure struct {
+	App       App
 	Xserver   Xserver
 	FusionApp FusionApp
 }
@@ -39,6 +46,10 @@ func Read() (configure Configure, err error) {
 	}
 
 	// 获取配置文件中的值
+	sectionApp := cfg.Section(sectionApp)
+	configure.App.IconSizes = sectionApp.Key("IconSizes").Strings(",")
+	configure.App.IconThemes = sectionApp.Key("IconThemes").Strings(",")
+
 	sectionXserver := cfg.Section(sectonXserver)
 	configure.Xserver.WithOutThemeList = sectionXserver.Key("WithoutThemeList").Strings(",")
 
