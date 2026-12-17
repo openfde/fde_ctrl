@@ -22,14 +22,8 @@ const baseDir = "/usr/share"
 const desktopEntryPath = baseDir + "/applications"
 const iconPixmapPath = baseDir + "/pixmaps"
 const iconKylinCenterPath = baseDir + "/kylin-software-center/data/icons/"
-const iconPath = baseDir + "/icons/"
 
 var iconOtherPathList = []string{iconPixmapPath, iconKylinCenterPath}
-
-var defaultIconThemes = []string{"ukui-icon-theme-default", "bloom", "hicolor", "gnome", "bloom-dark", "Papirus"}
-var defaultIconSizes = []string{"64x64", "scalable", "64", "apps/64", "places/64", "devices/64"}
-
-// var iconPathList = []string{iconsHiColorPath, iconsGnomePath, iconsUKuiPath}
 
 func (appImpl *Apps) Scan() {
 	mutex.Lock()
@@ -214,60 +208,29 @@ func (impls *LinuxApps) ScanDesktopHandler(c *gin.Context) {
 }
 
 func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, withAndroid bool) {
-	var iconPathList []string
-
-	//add icon themes path into icon path list
-	for index, _ := range defaultIconThemes {
-		for sizeIndex, _ := range defaultIconSizes {
-			iconPathList = append(iconPathList, iconPath+defaultIconThemes[index]+"/"+defaultIconSizes[sizeIndex])
-		}
-	}
-	//add pixmap path into icon path list
-	iconPathList = append(iconPathList, iconOtherPathList...)
-
 	// 调用递归函数遍历目录下的所有文件
 	applyBlacklist := strings.Contains(desktopEntryPath, baseDir)
 	filepath.Walk(desktopEntryPath, func(path string, info fs.FileInfo, err error) error {
 		return impls.visitDesktopEntries(path, info, err, applyBlacklist)
 	})
-	absPath := ""
-	// var filterApps *Apps
+
+	resolver := getIconResolver()
 	var filteredApps Apps
-	for index, app := range *impls {
-		if !withAndroid {
-			if strings.Contains(app.Path, "fde_launch") {
-				continue
-			}
+	for index := range *impls {
+		app := &(*impls)[index]
+		if !withAndroid && strings.Contains(app.Path, "fde_launch") {
+			continue
 		}
-		absPath = ""
-		//首先确定其是不是绝对路径,且有后缀
+
+		iconPath := ""
 		if filepath.IsAbs(app.IconPath) && filepath.Ext(app.IconPath) != "" {
-			_, err := os.Stat(app.IconPath)
-			if os.IsNotExist(err) {
-				//文件不存在，则跳过
-			} else {
-				absPath = app.IconPath
-				(*impls)[index].readIconForApp(absPath, nil, nil)
-			}
+			// desktop 中给出绝对路径时直接读取，不再搜索任何图标目录
+			iconPath = app.IconPath
 		} else {
-			//寻找这个相对路径的文件
-			for _, pathValue := range iconPathList {
-				_, err := os.Stat(pathValue)
-				if os.IsNotExist(err) {
-					continue
-				}
-				filepath.Walk(pathValue, (*impls)[index].readIconForApp)
-				if len((*impls)[index].Icon) > 0 {
-					break
-				}
-			}
-			// filepath.Walk(iconPixmapPath, (*impls)[index].readIconForApp)
-			// if len((*impls)[index].Icon) == 0 {
-			// 	filepath.Walk(iconsPath, (*impls)[index].readIconForApp)
-			// }
+			iconPath = resolver.resolveForApp(app.IconPath)
 		}
-		if len((*impls)[index].Icon) != 0 {
-			filteredApps = append(filteredApps, (*impls)[index])
+		if iconPath != "" && app.readIconFromPath(iconPath) {
+			filteredApps = append(filteredApps, *app)
 		}
 	}
 	*impls = append((*impls)[:0])
@@ -290,47 +253,31 @@ func (impls *Apps) scan(iconOtherPathList []string, desktopEntryPath string, wit
 	return
 }
 
-func (impl *AppImpl) readIconForApp(path string, info fs.FileInfo, err error) error {
-	if err != nil {
-		return err
-	}
-	//unmatched file
-	if !strings.Contains(path, impl.IconPath) {
-		return nil
-	}
-	IconType := filepath.Ext(path)
-	//only need the type of below
-	if !(IconType == ".jpg" || IconType == ".jpeg" || IconType == ".svg" || IconType == ".png" || IconType == ".svgz") {
-		return nil
-	}
-	//如果已经获取文件内容了，也退出
-	if len(impl.Icon) > 0 {
-		return nil
-	}
-
+func (impl *AppImpl) readIconFromPath(path string) bool {
 	realPath, err := filepath.EvalSymlinks(path)
 	if err != nil || realPath == "" {
 		realPath = path
 	}
 	file, err := os.Open(realPath)
 	if err != nil {
-		return err
+		return false
 	}
-
 	defer file.Close()
+
 	data, err := ioutil.ReadAll(file)
 	if err != nil {
-		return err
+		return false
 	}
 	impl.Icon = base64.StdEncoding.EncodeToString(data)
-
-	impl.IconType = filepath.Ext(path)
-
-	if len(impl.IconType) == 0 && strings.Contains(path, "pixmaps") {
+	impl.IconType = filepath.Ext(realPath)
+	if impl.IconType == "" {
+		impl.IconType = filepath.Ext(path)
+	}
+	if impl.IconType == "" && strings.Contains(realPath, "pixmaps") {
 		impl.IconType = ".png"
 	}
 	impl.IconPath = realPath
-	return nil
+	return true
 }
 
 // 递归访问指定目录下的所有文件和子目录
