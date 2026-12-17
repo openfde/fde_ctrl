@@ -351,23 +351,45 @@ func (impl *Apps) visitDesktopEntries(path string, info fs.FileInfo, err error, 
 
 	// 获取配置文件中的值
 	section := cfg.Section("Desktop Entry")
-	name := section.Key("Name").String()
-	if strings.Contains(strings.ToLower(name), "openfde") {
+	rawName := section.Key("Name").String()
+	if strings.Contains(strings.ToLower(rawName), "openfde") {
 		return nil // skip OpenFDE
 	}
 	onlyShowIn := section.Key("OnlyShowIn").String()
 	if onlyShowIn == "MATE" {
 		return nil
 	}
+
+	locales := desktopLocales()
+	translatedName := translateDesktopName(rawName, gettextDomain(section), locales)
+	name := rawName
+	if translatedName != "" {
+		name = translatedName
+	}
+	if localizedName := localizedDesktopName(section, locales); localizedName != "" {
+		name = localizedName
+	}
+
 	zhName := section.Key("Name[zh_CN]").String()
+	if zhName == "" {
+		zhName = section.Key("Name[zh-CN]").String()
+	}
+	if zhName == "" && translatedName != "" && localeIsChinese(locales) {
+		zhName = translatedName
+	}
+
 	iconPath := section.Key("Icon").String()
 	execPath := section.Key("Exec").String()
 	entryType := section.Key("Type").String()
 	noDisplay := section.Key("NoDisplay").String()
+	hidden := section.Key("Hidden").String()
 	if strings.Contains(execPath, "run-phyfusion") {
 		return nil
 	}
 	if strings.Contains(noDisplay, "true") {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(hidden), "true") {
 		return nil
 	}
 	if applyBlacklist && isKylinDesktop() && kylinHiddenDesktopEntries[filepath.Base(path)] {
