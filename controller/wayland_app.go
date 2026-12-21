@@ -72,8 +72,20 @@ func stripDesktopFieldCodes(execCmd string) string {
 	return strings.Join(out, " ")
 }
 
+func augmentWaylandCommand(cmdPath string) string {
+	low := strings.ToLower(cmdPath)
+	if (strings.Contains(low, "chromium") || strings.Contains(low, "xiezuo") || strings.Contains(low, "code")) &&
+		!strings.Contains(low, "--ozone-platform") {
+		return cmdPath + " --enable-features=UseOzonePlatform --ozone-platform=wayland"
+	}
+	if strings.Contains(low, "mate-terminal") && !strings.Contains(low, "--disable-factory") {
+		return cmdPath + " --disable-factory"
+	}
+	return cmdPath
+}
+
 func constructWaylandStartup(name, rawPath, display, sockPath, pwd string) (string, error) {
-	cmdPath := stripDesktopFieldCodes(rawPath)
+	cmdPath := augmentWaylandCommand(stripDesktopFieldCodes(rawPath))
 	if cmdPath == "" {
 		return "", errors.New("empty app exec path")
 	}
@@ -81,9 +93,14 @@ func constructWaylandStartup(name, rawPath, display, sockPath, pwd string) (stri
 	var sb strings.Builder
 	sb.WriteString("#!/bin/bash\n")
 	sb.WriteString("RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n")
-	sb.WriteString("mkdir -p \"$RUNTIME_DIR\"\n")
+	sb.WriteString("FDE_WL_TMPDIR=\"/tmp/fde-wayland-tmp\"\n")
+	sb.WriteString("mkdir -p \"$RUNTIME_DIR\" \"$FDE_WL_TMPDIR\"\n")
+	sb.WriteString("chmod 700 \"$FDE_WL_TMPDIR\" 2>/dev/null || true\n")
 	sb.WriteString("ln -sf \"" + sockPath + "\" \"$RUNTIME_DIR/" + display + "\"\n")
 	sb.WriteString("export XDG_RUNTIME_DIR=\"$RUNTIME_DIR\"\n")
+	// Isolate QtSingleApplication/QLocalServer sockets in /tmp/fde-wayland-tmp so host UKUI (:0)
+	// single-instance apps do not hijack launches, while keeping host session D-Bus for UKUI tools & fcitx.
+	sb.WriteString("export TMPDIR=\"$FDE_WL_TMPDIR\"\n")
 	sb.WriteString("export DBUS_SESSION_BUS_ADDRESS=\"${DBUS_SESSION_BUS_ADDRESS:-unix:path=$RUNTIME_DIR/bus}\"\n")
 	sb.WriteString("export WAYLAND_DISPLAY=\"" + display + "\"\n")
 	sb.WriteString("export DISPLAY=:1002\n")
