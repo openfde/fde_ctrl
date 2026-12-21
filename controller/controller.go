@@ -11,8 +11,10 @@ func Setup(r *gin.Engine, app string, configure conf.Configure, mode windows_man
 	var linuxApps LinuxApps
 	var pm PowerManager
 	var xserver XserverAppImpl
+	var waylandApp WaylandAppImpl
 	var fdeModeCtrl FDEModeCtrl
 	xserver.Conf = configure
+	waylandApp.Conf = configure
 	var brightness BrightNessManager
 	var AndroidAppCtrl AndroidAppCtrl
 	var appNotify AppNotify
@@ -27,7 +29,7 @@ func Setup(r *gin.Engine, app string, configure conf.Configure, mode windows_man
 	userManager := UserManager{}
 	userManager.Init(app)
 	var controllers []Controller
-	controllers = append(controllers, pm, linuxApps, xserver, brightness, fsfusing, fdeModeCtrl, userManager, &AndroidAppCtrl, appNotify, versionManager)
+	controllers = append(controllers, pm, linuxApps, xserver, waylandApp, brightness, fsfusing, fdeModeCtrl, userManager, &AndroidAppCtrl, appNotify, versionManager)
 	for _, value := range controllers {
 		value.Setup(group)
 	}
