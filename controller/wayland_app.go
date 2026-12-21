@@ -80,18 +80,18 @@ func constructWaylandStartup(name, rawPath, display, sockPath, pwd string) (stri
 
 	var sb strings.Builder
 	sb.WriteString("#!/bin/bash\n")
-	sb.WriteString("unset DISPLAY\n")
 	sb.WriteString("RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n")
 	sb.WriteString("mkdir -p \"$RUNTIME_DIR\"\n")
 	sb.WriteString("ln -sf \"" + sockPath + "\" \"$RUNTIME_DIR/" + display + "\"\n")
 	sb.WriteString("export XDG_RUNTIME_DIR=\"$RUNTIME_DIR\"\n")
 	sb.WriteString("export DBUS_SESSION_BUS_ADDRESS=\"${DBUS_SESSION_BUS_ADDRESS:-unix:path=$RUNTIME_DIR/bus}\"\n")
 	sb.WriteString("export WAYLAND_DISPLAY=\"" + display + "\"\n")
-	sb.WriteString("export GDK_BACKEND=wayland\n")
-	sb.WriteString("export QT_QPA_PLATFORM=wayland\n")
+	sb.WriteString("export DISPLAY=:1002\n")
+	sb.WriteString("export GDK_BACKEND=wayland,x11\n")
+	sb.WriteString("export QT_QPA_PLATFORM=\"wayland;xcb\"\n")
 	sb.WriteString("export MOZ_ENABLE_WAYLAND=1\n")
-	sb.WriteString("export SDL_VIDEODRIVER=wayland\n")
-	sb.WriteString("export OZONE_PLATFORM=wayland\n")
+	sb.WriteString("export SDL_VIDEODRIVER=wayland,x11\n")
+	sb.WriteString("export ELECTRON_OZONE_PLATFORM_HINT=auto\n")
 	if pwd != "" {
 		sb.WriteString("cd \"" + pwd + "\"\n")
 	}
