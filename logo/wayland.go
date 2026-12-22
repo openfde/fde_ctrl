@@ -175,6 +175,32 @@ func (app *appState) bindRegistryGlobals() error {
 	return nil
 }
 
+// bindGlobal 正确编码 wl_registry.bind 请求。
+// go-wayland 生成的 Registry.Bind 把 4 字节对齐后的长度写入了字符串长度字段，
+// libwayland >= 1.24 会因此报 "string has embedded nul" 断开客户端连接。
+func (app *appState) bindGlobal(name uint32, iface string, version uint32, id client.Proxy) error {
+	if app.registry == nil {
+		return errors.New("wayland registry is nil")
+	}
+	ifaceStrLen := len(iface) + 1 // 含结尾 NUL
+	ifacePadded := client.PaddedLen(ifaceStrLen)
+	reqLen := 8 + 4 + (4 + ifacePadded) + 4 + 4
+	buf := make([]byte, reqLen)
+	l := 0
+	client.PutUint32(buf[l:l+4], app.registry.ID())
+	l += 4
+	client.PutUint32(buf[l:l+4], uint32(reqLen<<16|0))
+	l += 4
+	client.PutUint32(buf[l:l+4], name)
+	l += 4
+	client.PutString(buf[l:l+4+ifacePadded], iface, ifaceStrLen)
+	l += 4 + ifacePadded
+	client.PutUint32(buf[l:l+4], version)
+	l += 4
+	client.PutUint32(buf[l:l+4], id.ID())
+	return app.context().WriteMsg(buf, nil)
+}
+
 func (app *appState) currentOutputSize() (uint16, uint16) {
 	for _, output := range app.outputsByID {
 		if mode, ok := app.outputModes[output.ID()]; ok {
@@ -273,7 +299,10 @@ func (app *appState) initWindow() error {
 }
 
 func (app *appState) dispatch() {
-	app.display.Context().Dispatch()
+	if err := app.display.Context().Dispatch(); err != nil {
+		logger.Error("dispatch failed", nil, err)
+		app.exit = true
+	}
 }
 
 func (app *appState) context() *client.Context {
@@ -286,7 +315,7 @@ func (app *appState) HandleRegistryGlobal(e client.RegistryGlobalEvent) {
 	switch e.Interface {
 	case "wl_compositor":
 		compositor := client.NewCompositor(app.context())
-		err := app.registry.Bind(e.Name, e.Interface, e.Version, compositor)
+		err := app.bindGlobal(e.Name, e.Interface, e.Version, compositor)
 		if err != nil {
 			logger.Error("bind wl_compositor failed", nil, err)
 		}
@@ -294,7 +323,7 @@ func (app *appState) HandleRegistryGlobal(e client.RegistryGlobalEvent) {
 
 	case "wl_shm":
 		shm := client.NewShm(app.context())
-		err := app.registry.Bind(e.Name, e.Interface, e.Version, shm)
+		err := app.bindGlobal(e.Name, e.Interface, e.Version, shm)
 		if err != nil {
 			logger.Error("bind wl_shm failed", nil, err)
 		}
@@ -303,7 +332,7 @@ func (app *appState) HandleRegistryGlobal(e client.RegistryGlobalEvent) {
 
 	case "xdg_wm_base":
 		wm := xdg_shell.NewWmBase(app.context())
-		err := app.registry.Bind(e.Name, e.Interface, e.Version, wm)
+		err := app.bindGlobal(e.Name, e.Interface, e.Version, wm)
 		if err != nil {
 			logger.Error("bind xdg_wm_base failed", nil, err)
 		}
@@ -312,7 +341,7 @@ func (app *appState) HandleRegistryGlobal(e client.RegistryGlobalEvent) {
 
 	case "wl_seat":
 		seat := client.NewSeat(app.context())
-		err := app.registry.Bind(e.Name, e.Interface, e.Version, seat)
+		err := app.bindGlobal(e.Name, e.Interface, e.Version, seat)
 		if err != nil {
 			logger.Error("bind wl_seat failed", nil, err)
 		}
@@ -326,7 +355,7 @@ func (app *appState) HandleRegistryGlobal(e client.RegistryGlobalEvent) {
 			return
 		}
 		plasma := plasmashell.NewOrgKdePlasmaShell(app.context())
-		err := app.registry.Bind(e.Name, e.Interface, e.Version, plasma)
+		err := app.bindGlobal(e.Name, e.Interface, e.Version, plasma)
 		if err != nil {
 			logger.Error("bind org_kde_plasma_shell failed", nil, err)
 			return
@@ -336,7 +365,7 @@ func (app *appState) HandleRegistryGlobal(e client.RegistryGlobalEvent) {
 
 	case "wl_output":
 		output := client.NewOutput(app.context())
-		err := app.registry.Bind(e.Name, e.Interface, e.Version, output)
+		err := app.bindGlobal(e.Name, e.Interface, e.Version, output)
 		if err != nil {
 			logger.Error("bind wl_output failed", nil, err)
 			return
@@ -509,6 +538,8 @@ func (app *appState) displayRoundTrip() {
 	cb, err := app.display.Sync()
 	if err != nil {
 		logger.Error("sync failed", nil, err)
+		app.exit = true
+		return
 	}
 	defer cb.Destroy()
 
@@ -517,7 +548,7 @@ func (app *appState) displayRoundTrip() {
 		done = true
 	})
 
-	for !done {
+	for !done && !app.exit {
 		app.dispatch()
 	}
 }
