@@ -269,9 +269,9 @@ func drawTextWithShadow(dst *image.RGBA, text string, face font.Face, x, y int) 
 	d.DrawString(text)
 }
 
-// drawThinnedText 将文字绘到临时灰度掩码后做轻微腐蚀，使笔画约收细 10%，
-// 再以不透明方式合成到 dst（阴影 + 白色正文），最终帧 alpha 恒为 255。
-func drawThinnedText(dst *image.RGBA, text string, face font.Face, x, y int) {
+// drawThinnedText 将文字绘到临时灰度掩码后做轻度腐蚀收细笔画，
+// thinWeight 越大收细越明显；再以不透明方式合成到 dst，最终帧 alpha 恒为 255。
+func drawThinnedText(dst *image.RGBA, text string, face font.Face, x, y int, thinWeight float64, col color.RGBA) {
 	m := face.Metrics()
 	ascent := int(float64(m.Ascent) / 64)
 	descent := int(float64(m.Descent) / 64)
@@ -302,7 +302,7 @@ func drawThinnedText(dst *image.RGBA, text string, face font.Face, x, y int) {
 					mn = v
 				}
 			}
-			thin.SetAlpha(px, py, color.Alpha{A: uint8(float64(c)*0.25 + float64(mn)*0.75)})
+			thin.SetAlpha(px, py, color.Alpha{A: uint8(float64(c)*(1-thinWeight) + float64(mn)*thinWeight)})
 		}
 	}
 
@@ -327,7 +327,7 @@ func drawThinnedText(dst *image.RGBA, text string, face font.Face, x, y int) {
 		}
 	}
 	composite(2, 2, color.RGBA{32, 32, 32, 255})
-	composite(0, 0, color.RGBA{255, 255, 255, 255})
+	composite(0, 0, col)
 }
 
 // DrawInstallingText overlays centered bottom text with a subtle shadow.
@@ -374,51 +374,57 @@ func blendOpaquePixel(pix []byte, off int, c color.RGBA, alpha float64) {
 	pix[off+3] = 255
 }
 
-// fillRoundedGradient 绘制带抗锯齿圆角与纵向渐变的矩形，Qt Fusion 风格进度条的基础图元。
-func fillRoundedGradient(dst *image.RGBA, r image.Rectangle, radius int, grad func(float64) color.RGBA) {
-	r = r.Intersect(dst.Bounds())
-	w, h := r.Dx(), r.Dy()
-	if w <= 0 || h <= 0 {
-		return
+// drawCapsuleLine 绘制带圆头与抗锯齿的短线段，用于环形刻度。
+func drawCapsuleLine(dst *image.RGBA, x1, y1, x2, y2, halfW float64, c color.RGBA, alpha float64) {
+	b := dst.Bounds()
+	minX := int(math.Floor(math.Min(x1, x2) - halfW - 1))
+	maxX := int(math.Ceil(math.Max(x1, x2) + halfW + 1))
+	minY := int(math.Floor(math.Min(y1, y2) - halfW - 1))
+	maxY := int(math.Ceil(math.Max(y1, y2) + halfW + 1))
+	if minX < b.Min.X {
+		minX = b.Min.X
 	}
-	if radius < 0 {
-		radius = 0
+	if maxX > b.Max.X {
+		maxX = b.Max.X
 	}
-	if radius > w/2 {
-		radius = w / 2
+	if minY < b.Min.Y {
+		minY = b.Min.Y
 	}
-	if radius > h/2 {
-		radius = h / 2
+	if maxY > b.Max.Y {
+		maxY = b.Max.Y
 	}
-	left := float64(r.Min.X + radius)
-	right := float64(r.Max.X - radius)
-	top := float64(r.Min.Y + radius)
-	bottom := float64(r.Max.Y - radius)
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		c := grad((float64(y-r.Min.Y) + 0.5) / float64(h))
-		cy := float64(y) + 0.5
-		ny := math.Min(math.Max(cy, top), bottom)
-		for x := r.Min.X; x < r.Max.X; x++ {
-			coverage := 1.0
-			if radius > 0 {
-				cx := float64(x) + 0.5
-				nx := math.Min(math.Max(cx, left), right)
-				coverage = float64(radius) + 0.5 - math.Hypot(cx-nx, cy-ny)
-				if coverage <= 0 {
-					continue
-				}
-				if coverage > 1 {
-					coverage = 1
+	dx, dy := x2-x1, y2-y1
+	l2 := dx*dx + dy*dy
+	for y := minY; y < maxY; y++ {
+		for x := minX; x < maxX; x++ {
+			px, py := float64(x)+0.5, float64(y)+0.5
+			t := 0.0
+			if l2 > 0 {
+				t = ((px-x1)*dx + (py-y1)*dy) / l2
+				if t < 0 {
+					t = 0
+				} else if t > 1 {
+					t = 1
 				}
 			}
-			blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), c, coverage)
+			d := math.Hypot(px-(x1+t*dx), py-(y1+t*dy))
+			cov := halfW + 0.5 - d
+			if cov <= 0 {
+				continue
+			}
+			if cov > 1 {
+				cov = 1
+			}
+			blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), c, alpha*cov)
 		}
 	}
 }
 
-// renderUpgradeFrame 在缓存底图上叠加静态 "Upgrading" 标题与 Qt Fusion 风格进度条。
-// 进度条包含圆角凹槽、纵向渐变圆角 chunk、斜面高光与缓慢扫过的柔和高光；
-// frame 仅驱动高光位置，进度来源为 deb postinst 写入的进度文件。
+const upgradeTickCount = 60
+
+// renderUpgradeFrame 在缓存底图上叠加环形刻度进度盘，不再显示 "Upgrading" 文字。
+// 刻度从正上方顺时针填充，中心显示大号百分比；已完成刻度上有一道往返亮波，
+// 未拿到进度数据时由一圈巡回亮块提示安装仍在进行。
 // 所有混合都在不透明底图上完成，最终帧每个像素 alpha 恒为 255，避免 X11 ARGB 混色杂线。
 func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	b := base.Bounds()
@@ -428,173 +434,79 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		return dst
 	}
 
-	fontSize := float64(b.Dy()) * 0.06
-	if fontSize < 56 {
-		fontSize = 56
-	}
-	// lift 让标题、进度条与百分比整体上移，给屏幕底部留出空间
-	lift := int(fontSize * 0.8)
-	face := getUpgradeFont(fontSize)
-	const title = "Upgrading"
-	titleY := b.Dy() - int(fontSize*2.35) - lift
-	if titleY < int(fontSize) {
-		titleY = b.Dy()/3 - lift/2
-	}
-	titleW := (&font.Drawer{Face: face}).MeasureString(title).Round()
-	titleX := (b.Dx() - titleW) / 2
-	drawThinnedText(dst, title, face, titleX, titleY)
-
-	// 进度条：圆角外框 + 凹槽 + 渐变 chunk + 柔和高光
 	percent, known := readUpgradeProgress()
-	barW := b.Dx() / 2
-	if barW > 720 {
-		barW = 720
+	cx := float64(b.Dx()) / 2
+	cy := float64(b.Dy()) * 0.74
+	radius := math.Min(float64(b.Dy())*0.15, float64(b.Dx())*0.22)
+	if radius < 60 {
+		radius = 60
 	}
-	if barW < 240 {
-		barW = 240
+	tickLen := radius * 0.12
+	if tickLen < 8 {
+		tickLen = 8
 	}
-	barH := b.Dy() / 60
-	if barH < 10 {
-		barH = 10
-	}
-	if barH > 20 {
-		barH = 20
-	}
-	barX := (b.Dx() - barW) / 2
-	barY := b.Dy() - int(fontSize*1.05) - lift
-	if barY < titleY+int(fontSize*1.15) {
-		barY = b.Dy() - barH - 16 - lift
-	}
-	barRadius := 6
-	if barRadius > barH/2 {
-		barRadius = barH / 2
-	}
-	bar := image.Rect(barX, barY, barX+barW, barY+barH)
-	inner := image.Rect(barX+1, barY+1, barX+barW-1, barY+barH-1)
-
-	borderTop := color.RGBA{154, 165, 177, 255}
-	borderBottom := color.RGBA{116, 126, 138, 255}
-	trackTop := color.RGBA{36, 40, 46, 255}
-	trackBottom := color.RGBA{52, 57, 65, 255}
-	fillTop := color.RGBA{108, 196, 255, 255}
-	fillMid := color.RGBA{61, 155, 233, 255}
-	fillBottom := color.RGBA{43, 127, 209, 255}
-	fillHighlight := color.RGBA{184, 228, 255, 255}
-	fillShade := color.RGBA{36, 105, 176, 255}
-	accentColor := color.RGBA{220, 255, 246, 255}
-
-	fillGrad := func(t float64) color.RGBA {
-		if t < 0.5 {
-			return mixRGBA(fillTop, fillMid, t*2)
-		}
-		return mixRGBA(fillMid, fillBottom, (t-0.5)*2)
-	}
-	trackGrad := func(t float64) color.RGBA { return mixRGBA(trackTop, trackBottom, t) }
-	borderGrad := func(t float64) color.RGBA { return mixRGBA(borderTop, borderBottom, t) }
-
-	fillRoundedGradient(dst, bar, barRadius, borderGrad)
-	fillRoundedGradient(dst, inner, barRadius-1, trackGrad)
-
-	innerW := inner.Dx()
-	innerH := inner.Dy()
-	fillRadius := innerH / 2
-	drawChunk := func(chunk image.Rectangle) {
-		r := fillRadius
-		if r > chunk.Dx()/2 {
-			r = chunk.Dx() / 2
-		}
-		fillRoundedGradient(dst, chunk, r, fillGrad)
-		if chunk.Dx() > 2*r {
-			for x := chunk.Min.X + r; x < chunk.Max.X-r; x++ {
-				blendOpaquePixel(dst.Pix, dst.PixOffset(x, inner.Min.Y), fillHighlight, 0.85)
-				blendOpaquePixel(dst.Pix, dst.PixOffset(x, inner.Max.Y-1), fillShade, 0.85)
-			}
-		}
+	halfW := radius * 0.014
+	if halfW < 1.5 {
+		halfW = 1.5
 	}
 
-	if known && percent > 0 {
-		fillW := innerW * percent / 100
-		fillRect := image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+fillW, inner.Max.Y)
-		drawChunk(fillRect)
-		// 第二层动态：在 0..percent 已填充区间内，一段中间与蓝色条等高、
-		// 两端收成圆润尖头的柳叶形亮段左右往返。
-		segW := fillW / 5
-		if segW < 18 {
-			segW = 18
-		}
-		if segW > 28 {
-			segW = 28
-		}
-		if segW > fillW {
-			segW = fillW
-		}
-		travel := fillW - segW
-		if travel >= 0 {
-			phase := frame % 24
-			if phase > 12 {
-				phase = 24 - phase
-			}
-			cx := float64(fillRect.Min.X) + float64(segW)/2 + float64(travel)*float64(phase)/12
-			halfSeg := float64(segW) / 2
-			cy := float64(inner.Min.Y+inner.Max.Y) / 2
-			halfBar := float64(innerH) / 2
-			// 圆头亮段可以一路走到蓝色填充的两个末端，不再裁掉圆角端头的轨迹
-			x0 := fillRect.Min.X
-			x1 := fillRect.Max.X
-			if low := int(cx - halfSeg); low > x0 {
-				x0 = low
-			}
-			if high := int(cx + halfSeg) + 1; high < x1 {
-				x1 = high
-			}
-			for x := x0; x < x1; x++ {
-				u := (float64(x) + 0.5 - cx) / halfSeg
-				if u < -1 || u > 1 {
-					continue
-				}
-				// 椭圆收尖：中部达到蓝色条全高，两端平滑收成圆润尖头
-				hh := halfBar * math.Sqrt(1-u*u)
-				if hh < 0.5 {
-					continue
-				}
-				y0 := int(math.Ceil(cy - hh - 0.5))
-				y1 := int(math.Floor(cy + hh + 0.5))
-				if y0 < inner.Min.Y {
-					y0 = inner.Min.Y
-				}
-				if y1 > inner.Max.Y {
-					y1 = inner.Max.Y
-				}
-				for y := y0; y < y1; y++ {
-					cov := math.Min(1, hh-math.Abs(float64(y)+0.5-cy)+0.5)
-					if cov <= 0 {
-						continue
-					}
-					blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), accentColor, 0.85*cov)
-				}
-			}
-		}
-	} else {
-		// 尚无进度数据时，滑动一段圆角渐变亮块提示安装正在进行。
-		chunkW := innerW / 5
-		if chunkW < 48 {
-			chunkW = 48
-		}
-		phase := frame % 20
-		if phase >= 10 {
-			phase = 20 - phase
-		}
-		cx := inner.Min.X + (innerW-chunkW)*phase/10
-		drawChunk(image.Rect(cx, inner.Min.Y, cx+chunkW, inner.Max.Y))
-	}
+	dialColor := color.RGBA{242, 106, 56, 255}
+	pulseColor := color.RGBA{255, 196, 150, 255}
+	remainColor := color.RGBA{232, 228, 220, 255}
+	pctColor := color.RGBA{255, 138, 92, 255}
 
-	// 百分比放到进度条上方居中；动态效果由进度条内的往返高光单独承担。
+	completed := 0
 	if known {
-		pctFace := getUpgradeFont(float64(barH) * 1.9)
+		completed = upgradeTickCount * percent / 100
+	}
+	phase := frame % 24
+	if phase > 12 {
+		phase = 24 - phase
+	}
+	for i := 0; i < upgradeTickCount; i++ {
+		angle := -math.Pi/2 + 2*math.Pi*float64(i)/upgradeTickCount
+		length := tickLen
+		if i == 0 || (known && i == completed-1 && completed > 0) {
+			length = tickLen * 1.45
+		}
+		x1 := cx + radius*math.Cos(angle)
+		y1 := cy + radius*math.Sin(angle)
+		x2 := cx + (radius+length)*math.Cos(angle)
+		y2 := cy + (radius+length)*math.Sin(angle)
+
+		c := remainColor
+		alpha := 0.42
+		if i < completed {
+			c = dialColor
+			alpha = 0.95
+			// 已完成刻度上的往返亮波：进度停滞时仍能看出安装在进行
+			wavePos := float64(completed-1) * float64(phase) / 12
+			d := float64(i) - wavePos
+			pulse := math.Exp(-d*d/4) * 0.8
+			if pulse > 0.02 {
+				c = mixRGBA(c, pulseColor, math.Min(1, pulse))
+			}
+		} else if !known {
+			// 尚无进度数据时，一段亮刻度顺时针巡回
+			head := (frame * 2) % upgradeTickCount
+			delta := float64(i - head)
+			if delta < 0 {
+				delta += upgradeTickCount
+			}
+			if delta < 6 {
+				w := 1 - delta/6
+				c = mixRGBA(remainColor, dialColor, w)
+				alpha = 0.42 + 0.5*w
+			}
+		}
+		drawCapsuleLine(dst, x1, y1, x2, y2, halfW, c, alpha)
+	}
+
+	if known {
+		pctFace := getUpgradeFont(radius * 0.5)
 		pctText := strconv.Itoa(percent) + "%"
 		pctW := (&font.Drawer{Face: pctFace}).MeasureString(pctText).Round()
-		pctX := (b.Dx() - pctW) / 2
-		pctCenterY := (titleY + barY) / 2
+		pctX := int(cx) - pctW/2
 		// font.Drawer 的 Dot.Y 是基线，字形上下范围为 [baseline-ascent, baseline+descent]，
 		// 故基线 = 视觉中心 + (ascent - descent)/2。
 		m := pctFace.Metrics()
@@ -603,8 +515,8 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		if descent < 0 {
 			descent = -descent
 		}
-		pctY := pctCenterY + (ascent-descent)/2
-		drawThinnedText(dst, pctText, pctFace, pctX, pctY)
+		pctY := int(cy) + (ascent-descent)/2
+		drawThinnedText(dst, pctText, pctFace, pctX, pctY, 0.85, pctColor)
 	}
 	return dst
 }
