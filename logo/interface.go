@@ -1,7 +1,6 @@
 package logo
 
 import (
-	_ "embed"
 	"fde_ctrl/conf"
 	"fde_ctrl/logger"
 	"image"
@@ -22,9 +21,6 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 )
-
-//go:embed fonts/Ubuntu-L.ttf
-var embeddedFontData []byte
 
 var (
 	embeddedFontOnce sync.Once
@@ -218,9 +214,9 @@ func loadFontFace(fontSize float64) font.Face {
 	}
 	// 兜底：opentype.Parse 不支持 .ttc 集合，仅尝试标准 .ttf/.otf。
 	candidates := []string{
-		"/usr/share/fonts/truetype/ubuntu/Ubuntu-L.ttf",
 		"/usr/share/fonts/truetype/noto/NotoSansDisplay-Regular.ttf",
 		"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+		"/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
 		"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 		"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
@@ -271,38 +267,6 @@ func drawTextWithShadow(dst *image.RGBA, text string, face font.Face, x, y int) 
 		Dot:  fixed.P(x, y),
 	}
 	d.DrawString(text)
-}
-
-// measureTrackedText 计算带字距的文本宽度（不含最后一个字符后的字距）。
-func measureTrackedText(text string, face font.Face, tracking int) int {
-	w := 0
-	for _, r := range text {
-		adv, _ := face.GlyphAdvance(r)
-		w += adv.Round()
-	}
-	if len([]rune(text)) > 1 {
-		w += tracking * (len([]rune(text)) - 1)
-	}
-	return w
-}
-
-// drawTrackedTextWithShadow 逐字绘制带字距的标题，营造更舒展的现代排版观感。
-func drawTrackedTextWithShadow(dst *image.RGBA, text string, face font.Face, x, y, tracking int) {
-	drawTracked := func(spacing int, c color.RGBA) {
-		d := &font.Drawer{
-			Dst:  dst,
-			Src:  image.NewUniform(c),
-			Face: face,
-			Dot:  fixed.P(x+spacing, y+spacing),
-		}
-		for _, r := range text {
-			d.DrawString(string(r))
-			adv, _ := face.GlyphAdvance(r)
-			d.Dot.X += adv + fixed.I(tracking)
-		}
-	}
-	drawTracked(2, color.RGBA{32, 32, 32, 255})
-	drawTracked(0, color.RGBA{242, 245, 249, 255})
 }
 
 // DrawInstallingText overlays centered bottom text with a subtle shadow.
@@ -415,10 +379,9 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	if titleY < int(fontSize) {
 		titleY = b.Dy()/3 - lift/2
 	}
-	titleTracking := int(fontSize * 0.14)
-	titleW := measureTrackedText(title, face, titleTracking)
+	titleW := (&font.Drawer{Face: face}).MeasureString(title).Round()
 	titleX := (b.Dx() - titleW) / 2
-	drawTrackedTextWithShadow(dst, title, face, titleX, titleY, titleTracking)
+	drawTextWithShadow(dst, title, face, titleX, titleY)
 
 	// 进度条：圆角外框 + 凹槽 + 渐变 chunk + 柔和高光
 	percent, known := readUpgradeProgress()
@@ -457,7 +420,7 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	fillBottom := color.RGBA{43, 127, 209, 255}
 	fillHighlight := color.RGBA{184, 228, 255, 255}
 	fillShade := color.RGBA{36, 105, 176, 255}
-	accentColor := color.RGBA{124, 242, 214, 255}
+	accentColor := color.RGBA{220, 255, 246, 255}
 
 	fillGrad := func(t float64) color.RGBA {
 		if t < 0.5 {
@@ -492,43 +455,55 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		fillW := innerW * percent / 100
 		fillRect := image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+fillW, inner.Max.Y)
 		drawChunk(fillRect)
-		// 第二层动态：在 0..percent 已填充区间内，用另一种颜色做柔和光带往返流动，
-		// 这样即使百分比长时间不动，也能看出安装仍在进行。
-		bandW := fillW / 3
-		if bandW < 36 {
-			bandW = 36
+		// 第二层动态：在 0..percent 已填充区间内，一个凝聚的小高光左右往返，
+		// 横向与纵向都做快速衰减，形成集中的亮点而不是松散的大光带。
+		glintW := fillW / 6
+		if glintW < 12 {
+			glintW = 12
 		}
-		if bandW > fillW {
-			bandW = fillW
+		if glintW > 20 {
+			glintW = 20
 		}
-		travel := fillW - bandW
+		if glintW > fillW {
+			glintW = fillW
+		}
+		travel := fillW - glintW
 		if travel > 0 {
 			phase := frame % 24
 			if phase > 12 {
 				phase = 24 - phase
 			}
-			bx0 := fillRect.Min.X + travel*phase/12
+			cx := float64(fillRect.Min.X) + float64(glintW)/2 + float64(travel)*float64(phase)/12
+			halfW := float64(glintW) / 2
+			cy := float64(inner.Min.Y+inner.Max.Y) / 2
+			halfH := float64(innerH)/2 - 1
 			cr := fillRadius
 			if cr > fillW/2 {
 				cr = fillW / 2
 			}
 			x0 := fillRect.Min.X + cr
 			x1 := fillRect.Max.X - cr
-			if x0 < bx0 {
-				x0 = bx0
+			if low := int(cx - halfW); low > x0 {
+				x0 = low
 			}
-			if x1 > bx0+bandW {
-				x1 = bx0 + bandW
+			if high := int(cx + halfW) + 1; high < x1 {
+				x1 = high
 			}
-			if x1 > x0 {
-				for x := x0; x < x1; x++ {
-					alpha := math.Sin(math.Pi*float64(x-bx0)/float64(bandW)) * 0.65
-					if alpha <= 0 {
+			for x := x0; x < x1; x++ {
+				u := (float64(x) + 0.5 - cx) / halfW
+				wx := 1 - u*u
+				if wx <= 0 {
+					continue
+				}
+				wx *= wx
+				for y := inner.Min.Y + 1; y < inner.Max.Y-1; y++ {
+					v := (float64(y) + 0.5 - cy) / halfH
+					wy := 1 - v*v
+					if wy <= 0 {
 						continue
 					}
-					for y := inner.Min.Y + 2; y < inner.Max.Y-2; y++ {
-						blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), accentColor, alpha)
-					}
+					wy *= wy
+					blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), accentColor, wx*wy*0.9)
 				}
 			}
 		}
