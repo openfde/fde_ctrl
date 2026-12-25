@@ -275,8 +275,11 @@ func drawThinnedText(dst *image.RGBA, text string, face font.Face, x, y int) {
 	m := face.Metrics()
 	ascent := int(float64(m.Ascent) / 64)
 	descent := int(float64(m.Descent) / 64)
+	if descent < 0 {
+		descent = -descent
+	}
 	w := (&font.Drawer{Face: face}).MeasureString(text).Ceil() + 8
-	h := ascent - descent + 8
+	h := ascent + descent + 8
 	if w <= 8 || h <= 8 {
 		return
 	}
@@ -299,7 +302,7 @@ func drawThinnedText(dst *image.RGBA, text string, face font.Face, x, y int) {
 					mn = v
 				}
 			}
-			thin.SetAlpha(px, py, color.Alpha{A: uint8(float64(c)*0.45 + float64(mn)*0.55)})
+			thin.SetAlpha(px, py, color.Alpha{A: uint8(float64(c)*0.25 + float64(mn)*0.75)})
 		}
 	}
 
@@ -526,7 +529,7 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 			segW = fillW
 		}
 		travel := fillW - segW
-		if travel > 0 {
+		if travel >= 0 {
 			phase := frame % 24
 			if phase > 12 {
 				phase = 24 - phase
@@ -535,12 +538,9 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 			halfSeg := float64(segW) / 2
 			cy := float64(inner.Min.Y+inner.Max.Y) / 2
 			halfBar := float64(innerH) / 2
-			cr := fillRadius
-			if cr > fillW/2 {
-				cr = fillW / 2
-			}
-			x0 := fillRect.Min.X + cr
-			x1 := fillRect.Max.X - cr
+			// 圆头亮段可以一路走到蓝色填充的两个末端，不再裁掉圆角端头的轨迹
+			x0 := fillRect.Min.X
+			x1 := fillRect.Max.X
 			if low := int(cx - halfSeg); low > x0 {
 				x0 = low
 			}
@@ -595,11 +595,15 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		pctW := (&font.Drawer{Face: pctFace}).MeasureString(pctText).Round()
 		pctX := (b.Dx() - pctW) / 2
 		pctCenterY := (titleY + barY) / 2
-		// font.Drawer 的 Dot.Y 是基线，按字体度量把文字中心对齐到 pctCenterY
+		// font.Drawer 的 Dot.Y 是基线，字形上下范围为 [baseline-ascent, baseline+descent]，
+		// 故基线 = 视觉中心 + (ascent - descent)/2。
 		m := pctFace.Metrics()
 		ascent := int(float64(m.Ascent) / 64)
 		descent := int(float64(m.Descent) / 64)
-		pctY := pctCenterY + (ascent+descent)/2
+		if descent < 0 {
+			descent = -descent
+		}
+		pctY := pctCenterY + (ascent-descent)/2
 		drawThinnedText(dst, pctText, pctFace, pctX, pctY)
 	}
 	return dst
