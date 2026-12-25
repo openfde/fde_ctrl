@@ -259,23 +259,10 @@ const InstallError = 5001
 const RepoNotFoundError = 5002
 
 func IsFdeInstallRunning() (bool, error) {
-	// 匹配命令行里包含 "fde_fs -install" 的进程
-	cmd := exec.Command("pgrep", "-f", "fde_fs -install")
-	out, err := cmd.Output()
-	if err == nil {
-		return strings.TrimSpace(string(out)) != "", nil
-	}
-
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-		// pgrep 退出码 1 表示未找到进程
-		return false, nil
-	}
-
-	return false, err
+	return conf.IsUpgradeRunning()
 }
 
-func ExecuteVersionUpdateScript(debFile string) error {
+func ExecuteVersionUpdateScript(debFile string, lockFile *os.File) error {
 	if _, err := os.Stat(debFile); err == nil {
 		logger.Info("deb_file_exist", fmt.Sprintf("deb file: %s exist, start to update", debFile))
 		bashfile, err := constructVersionUpdateScript(debFile)
@@ -284,6 +271,11 @@ func ExecuteVersionUpdateScript(debFile string) error {
 			return err
 		} else {
 			cmd := exec.Command(bashfile)
+			// 把已持有的升级锁 fd 传给 wrapper（子进程 fd 3），
+			// 主进程退出后锁由 wrapper 继续持有，直到安装结束，无释放空窗。
+			if lockFile != nil {
+				cmd.ExtraFiles = []*os.File{lockFile}
+			}
 			cmd.SysProcAttr = &syscall.SysProcAttr{
 				Setsid: true,
 			}
@@ -344,8 +336,10 @@ func ExecuteVersionUpdateScript(debFile string) error {
 }
 
 func constructVersionUpdateScript(path string) (string, error) {
+	// fd 3 继承自主进程已加锁的升级锁文件；主进程退出后由本脚本持续持有，
+	// fde_fs -install 结束后（含异常退出）锁自动释放，splash 据此自动退出。
 	data := []byte("#!/bin/bash\n" +
-		"fde_fs -install -path " + path + " & \n")
+		"fde_fs -install -path \"" + path + "\" 3>&-\n")
 	uid := os.Getuid()
 	bashFile := "/tmp/fde_" + fmt.Sprint(uid) + "install.sh"
 	file, err := os.OpenFile(bashFile, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0777)

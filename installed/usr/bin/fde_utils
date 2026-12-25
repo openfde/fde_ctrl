@@ -85,9 +85,20 @@ function mode_process() {
 		;;
 	esac
 }
-function status_process(){
+# 与 fde_ctrl / 安装 wrapper 共用同一把升级锁；返回 0 表示升级进行中
+function is_fde_upgrading() {
+	local lockfile="/tmp/fde_$(id -u)_install.lock"
+	if command -v flock >/dev/null 2>&1; then
+		if ( exec 9>"$lockfile"; flock -n 9 ) 2>/dev/null; then
+			return 1 # 抢到锁，说明没有安装进程
+		else
+			return 0 # 锁被占，说明升级中
+		fi
+	fi
 	pgrep -f "fde_fs -install" 1>/dev/null 2>&1
-	if [ $? = 0 ];then	
+}
+function status_process(){
+	if is_fde_upgrading; then
 		exit $status_code_upgrading
 	fi
 	waydroid status |grep ERROR  -w 1>/dev/null 2>&1
@@ -213,8 +224,7 @@ case $1 in
 				exit $status_code_running
 			fi
 		else
-			pgrep -f "fde_fs -install" 1>/dev/null 2>&1
-			if [ $? = 0 ];then	
+			if is_fde_upgrading; then
 				exit $return_code_already_upgrading
 			fi
 			fde_utils stop 1>/dev/null 2>&1
