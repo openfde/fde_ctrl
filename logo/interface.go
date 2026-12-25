@@ -435,6 +435,9 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	}
 
 	percent, known := readUpgradeProgress()
+	if !known {
+		percent = 0
+	}
 	cx := float64(b.Dx()) / 2
 	cy := float64(b.Dy()) * 0.78
 	radius := math.Min(float64(b.Dy())*0.105, float64(b.Dx())*0.154)
@@ -450,15 +453,14 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		halfW = 1.5
 	}
 
-	dialColor := color.RGBA{242, 106, 56, 255}
-	pulseColor := color.RGBA{255, 196, 150, 255}
+	// 取 OpenFDE 主 logo 的橙红渐变（主色 #B63A1E，高光 #D45929），
+	// 刻度与数字略提亮以保证在深色背景上的可读性。
+	dialColor := color.RGBA{212, 89, 41, 255}
+	pulseColor := color.RGBA{240, 138, 86, 255}
 	remainColor := color.RGBA{232, 228, 220, 255}
-	pctColor := color.RGBA{255, 138, 92, 255}
+	pctColor := color.RGBA{224, 107, 58, 255}
 
-	completed := 0
-	if known {
-		completed = upgradeTickCount * percent / 100
-	}
+	completed := upgradeTickCount * percent / 100
 	phase := frame % 24
 	if phase > 12 {
 		phase = 24 - phase
@@ -502,22 +504,21 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		drawCapsuleLine(dst, x1, y1, x2, y2, halfW, c, alpha)
 	}
 
-	if known {
-		pctFace := getUpgradeFont(radius * 0.5)
-		pctText := strconv.Itoa(percent) + "%"
-		pctW := (&font.Drawer{Face: pctFace}).MeasureString(pctText).Round()
-		pctX := int(cx) - pctW/2
-		// font.Drawer 的 Dot.Y 是基线，字形上下范围为 [baseline-ascent, baseline+descent]，
-		// 故基线 = 视觉中心 + (ascent - descent)/2。
-		m := pctFace.Metrics()
-		ascent := int(float64(m.Ascent) / 64)
-		descent := int(float64(m.Descent) / 64)
-		if descent < 0 {
-			descent = -descent
-		}
-		pctY := int(cy) + (ascent-descent)/2
-		drawThinnedText(dst, pctText, pctFace, pctX, pctY, 0.85, pctColor)
+	// 未拿到进度文件时也始终显示数字，初始为 0%
+	pctFace := getUpgradeFont(radius * 0.5)
+	pctText := strconv.Itoa(percent) + "%"
+	pctW := (&font.Drawer{Face: pctFace}).MeasureString(pctText).Round()
+	pctX := int(cx) - pctW/2
+	// font.Drawer 的 Dot.Y 是基线，字形上下范围为 [baseline-ascent, baseline+descent]，
+	// 故基线 = 视觉中心 + (ascent - descent)/2。
+	m := pctFace.Metrics()
+	ascent := int(float64(m.Ascent) / 64)
+	descent := int(float64(m.Descent) / 64)
+	if descent < 0 {
+		descent = -descent
 	}
+	pctY := int(cy) + (ascent-descent)/2
+	drawThinnedText(dst, pctText, pctFace, pctX, pctY, 0.85, pctColor)
 	return dst
 }
 
