@@ -422,6 +422,7 @@ func (app *appState) HandleSurfaceConfigure(e xdg_shell.SurfaceConfigureEvent) {
 	buffer := app.drawFrame()
 	app.surface.Attach(buffer, 0, 0)
 	app.surface.Commit()
+	markSplashReady()
 }
 
 func (app *appState) HandleToplevelConfigure(e xdg_shell.ToplevelConfigureEvent) {

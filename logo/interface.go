@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"fde_ctrl/conf"
 	"fde_ctrl/logger"
 	"os/exec"
 
@@ -91,10 +92,15 @@ func shouldSkipDensity() bool {
 	return false
 }
 
-const ENV_OPENFDE_UPGRADING = "OPENFDE_UPGRADING"
+const ENV_OPENFDE_UPGRADING = conf.EnvOpenfdeUpgrading
 
 func SetUpgrading() {
 	os.Setenv(ENV_OPENFDE_UPGRADING, "1")
+}
+
+// markSplashReady 在首帧绘出后通知主进程可以开始安装。
+func markSplashReady() {
+	conf.MarkSplashReady()
 }
 
 

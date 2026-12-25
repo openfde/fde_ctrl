@@ -399,6 +399,7 @@ func (logo *X11Logo) showWithPutImage() {
 	drawAll()
 	_ = xproto.MapWindow(X, wid)
 	X.Sync()
+	markSplashReady()
 
 	cancelCh := make(chan struct{})
 	nvMu.Lock()

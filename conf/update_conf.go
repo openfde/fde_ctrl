@@ -1,13 +1,20 @@
 package conf
 
 import (
+	"errors"
+	"fmt"
 	"fde_ctrl/logger"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/go-ini/ini"
+	"golang.org/x/sys/unix"
 )
+
+const EnvOpenfdeUpgrading = "OPENFDE_UPGRADING"
 
 const SectionUpdate = "Update"
 const KeyCurrentVersion = "CurrentVersion"
@@ -93,4 +100,78 @@ func VersionCurrentRead() (currentVersion string, err error) {
 		}
 	}
 	return
+}
+
+const upgradeLockPrefix = "/tmp/fde_"
+const upgradeLockSuffix = "_install.lock"
+const upgradeReadyPrefix = "/tmp/fde_"
+const upgradeReadySuffix = "_upgrade.ready"
+
+func UpgradeLockPath() string {
+	return fmt.Sprintf("%s%d%s", upgradeLockPrefix, os.Getuid(), upgradeLockSuffix)
+}
+
+func UpgradeReadyPath() string {
+	return fmt.Sprintf("%s%d%s", upgradeReadyPrefix, os.Getuid(), upgradeReadySuffix)
+}
+
+// AcquireUpgradeLock 以非阻塞方式获取升级锁。
+// acquired=false 表示已有升级进程持有该锁。调用方负责 Close 返回的 fd。
+func AcquireUpgradeLock() (*os.File, bool, error) {
+	f, err := os.OpenFile(UpgradeLockPath(), os.O_CREATE|os.O_RDWR, 0666)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// IsUpgradeRunning 通过升级锁判断安装进程是否仍在运行。
+func IsUpgradeRunning() (bool, error) {
+	f, acquired, err := AcquireUpgradeLock()
+	if err != nil {
+		return false, err
+	}
+	if acquired {
+		f.Close()
+		return false, nil
+	}
+	return true, nil
+}
+
+var splashReadyOnce sync.Once
+
+// MarkSplashReady 由 splash 在首帧绘出后调用，通知主进程可以开始安装。
+func MarkSplashReady() {
+	if os.Getenv(EnvOpenfdeUpgrading) != "1" {
+		return
+	}
+	splashReadyOnce.Do(func() {
+		if err := os.WriteFile(UpgradeReadyPath(), []byte("1"), 0644); err != nil {
+			logger.Warn("mark_splash_ready_failed", err)
+		}
+	})
+}
+
+func ClearSplashReady() {
+	os.Remove(UpgradeReadyPath())
+}
+
+// WaitSplashReady 等待 splash 写出首帧就绪标志。
+func WaitSplashReady(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	path := UpgradeReadyPath()
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
 }

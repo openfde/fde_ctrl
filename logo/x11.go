@@ -560,6 +560,7 @@ Depths:
 				pixpicid, render.PictureNone, pid,
 				0, 0, 0, 0, 0, 0,
 				winWidth, winHeight)
+			markSplashReady()
 		}
 	}
 }

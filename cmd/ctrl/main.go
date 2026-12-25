@@ -18,14 +18,17 @@ import (
 	"fde_ctrl/process_chan"
 	"fde_ctrl/tools"
 	"fde_ctrl/windows_manager"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"syscall"
+	"time"
 
 	"os/exec"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sys/unix"
 )
 
 var _version_ = "v0.1"
@@ -79,10 +82,12 @@ func main() {
 		sessionType := os.Getenv("XDG_SESSION_TYPE")
 		logger.Warn("showlogo", fmt.Sprintf(" XDG_SESSION_TYPE: %s", sessionType), nil)
 		logo.SetUpgrading()
-		go logo.ShowLogo(sessionType)
+		go watchUpgradeEnd(sessionType)
+		// 同步持有事件循环，保持 splash 进程存活；退出由 watchUpgradeEnd 负责。
+		logo.ShowLogo(sessionType)
 		return
 	}
-	
+
 	exec.Command("fde_fs", "-s").Run()
 	if len(msg) != 0 {
 		err := tools.SendDbusMessage(msg)
@@ -99,22 +104,42 @@ func main() {
 		currentVersion, _ := conf.VersionCurrentRead()
 		if currentVersion == currentVersionRequest || currentVersion == conf.FDE_VERSION_UNINSTALLED {
 			logger.Info("version_check_passed", fmt.Sprintf("current version: %s, policy version: %s", currentVersion, currentVersionRequest))
-			if status, err := controller.IsFdeInstallRunning(); err == nil {
-				if status {
-					logger.Info("update_process_already_running", nil)
-					os.Exit(21) //21 means the update process is already running.
-				}
-			}
-			err := controller.ExecuteVersionUpdateScript(debFile)
+			// 主进程先持占位锁：既防止并发升级，也避免 splash 在安装启动前误判安装已结束。
+			lockFile, acquired, err := conf.AcquireUpgradeLock()
 			if err != nil {
-				logger.Error("execute_update_script_failed", "should start fde directly", err)
+				logger.Error("acquire_upgrade_lock_failed", nil, err)
+			} else if !acquired {
+				logger.Info("update_process_already_running", nil)
+				os.Exit(21) //21 means the update process is already running.
 			} else {
-				statusNotify.NotifyFDEStatus("upgrading")
-				conf.UpdateRemove()
-				if err := exec.Command("/usr/bin/fde_ctrl", "-show").Run(); err != nil {
-					logger.Error("showlogo_failed", nil, err)
+				conf.ClearSplashReady()
+				splashCmd := exec.Command("/usr/bin/fde_ctrl", "-show")
+				splashCmd.SysProcAttr = &syscall.SysProcAttr{
+					Setsid: true,
 				}
-				os.Exit(20) //20 means updating process has been started
+				if err := splashCmd.Start(); err != nil {
+					logger.Error("start_showlogo_failed", nil, err)
+				} else {
+					go func() {
+						if err := splashCmd.Wait(); err != nil {
+							logger.Error("wait_showlogo_failed", nil, err)
+						}
+					}()
+					if !conf.WaitSplashReady(10 * time.Second) {
+						logger.Warn("splash_ready_timeout", nil)
+					}
+					err := controller.ExecuteVersionUpdateScript(debFile, lockFile)
+					if err != nil {
+						logger.Error("execute_update_script_failed", "should start fde directly", err)
+					} else {
+						statusNotify.NotifyFDEStatus("upgrading")
+						conf.UpdateRemove()
+						// 锁 fd 已由安装 wrapper 继承，主进程直接退出让升级生效。
+						os.Exit(20) //20 means updating process has been started
+					}
+				}
+				// 升级未启动：释放占位锁，splash 的 watcher 会自动收起画面。
+				lockFile.Close()
 			}
 		} else {
 			logger.Warn("current_version_mismatch", fmt.Sprintf("current version: %s, request version: %s", currentVersion, currentVersionRequest))
@@ -312,5 +337,41 @@ func killSonProcess(cmds []*exec.Cmd) {
 		logger.Info("kill_son_process", index)
 		cmds[index].Process.Kill()
 		// cmds[index].Process.Wait()
+	}
+}
+
+const upgradeSplashMaxLifetime = 30 * time.Minute
+
+// watchUpgradeEnd 监视升级锁，安装进程退出（含崩溃、SIGKILL、OOM）时内核会释放锁，
+// splash 抢到锁或达到最长展示时间后主动收起画面并退出，不依赖安装方正常收尾。
+func watchUpgradeEnd(sessionType string) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	timeout := time.NewTimer(upgradeSplashMaxLifetime)
+	defer timeout.Stop()
+	lockPath := conf.UpgradeLockPath()
+	for {
+		select {
+		case <-ticker.C:
+			f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0666)
+			if err != nil {
+				logger.Warn("open_upgrade_lock_failed", nil, err)
+				continue
+			}
+			err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+			f.Close()
+			if err == nil {
+				logger.Info("upgrade_install_finished", nil)
+				logo.DismissLogo(sessionType)
+				os.Exit(0)
+			}
+			if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+				logger.Warn("flock_upgrade_lock_failed", nil, err)
+			}
+		case <-timeout.C:
+			logger.Warn("upgrade_splash_timeout", fmt.Sprintf("max lifetime %v reached", upgradeSplashMaxLifetime))
+			logo.DismissLogo(sessionType)
+			os.Exit(0)
+		}
 	}
 }
