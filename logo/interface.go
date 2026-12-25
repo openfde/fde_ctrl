@@ -149,6 +149,67 @@ func readUpgradeProgress() (int, bool) {
 	return 0, false
 }
 
+var (
+	upgradeProgressMu  sync.Mutex
+	upgradeProgressMax int
+)
+
+// readMonotonicUpgradeProgress 读取进度并做单调保护：
+// 进度文件被清空或暂时回退时，显示值也不会从 95% 跳回 0%。
+// reset 仅在新一轮 -show 的首帧（frame == 0）时重置最大值。
+func readMonotonicUpgradeProgress(reset bool) (int, bool) {
+	upgradeProgressMu.Lock()
+	defer upgradeProgressMu.Unlock()
+	if reset {
+		upgradeProgressMax = 0
+	}
+	percent, known := readUpgradeProgress()
+	if percent > upgradeProgressMax {
+		upgradeProgressMax = percent
+	}
+	return upgradeProgressMax, known || upgradeProgressMax > 0
+}
+
+var (
+	logoBoundsOnce    sync.Once
+	logoImageHeight   = 188
+	logoContentBottom = 175
+)
+
+// detectLogoBounds 检测背景 PNG 中 logo 实际内容底边，用于避免进度盘与中央 logo 重叠。
+func detectLogoBounds(img image.Image) {
+	logoBoundsOnce.Do(func() {
+		b := img.Bounds()
+		logoImageHeight = b.Dy()
+		bottom := b.Dy()
+		found := false
+		for y := b.Max.Y - 1; y >= b.Min.Y && !found; y-- {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				r, g, bl, a := img.At(x, y).RGBA()
+				if a < 0x0a00 {
+					continue
+				}
+				dr, dg, db := int(r>>8)-61, int(g>>8)-60, int(bl>>8)-54
+				if dr < 0 {
+					dr = -dr
+				}
+				if dg < 0 {
+					dg = -dg
+				}
+				if db < 0 {
+					db = -db
+				}
+				if dr+dg+db > 30 {
+					bottom = y - b.Min.Y + 1
+					found = true
+					break
+				}
+			}
+		}
+		logoContentBottom = bottom
+	})
+}
+
 // loadUpgradeBase 只解码一次背景图并居中平铺到屏幕尺寸，供动画帧复用。
 func loadUpgradeBase(screenWidth, screenHeight int) *image.RGBA {
 	f, err := os.Open("/usr/share/backgrounds/openfde.png")
@@ -163,6 +224,7 @@ func loadUpgradeBase(screenWidth, screenHeight int) *image.RGBA {
 		logger.Error("decode_image", nil, err)
 		return nil
 	}
+	detectLogoBounds(img)
 	imgWidth := img.Bounds().Dx()
 	imgHeight := img.Bounds().Dy()
 
@@ -434,23 +496,30 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		return dst
 	}
 
-	percent, known := readUpgradeProgress()
-	if !known {
-		percent = 0
-	}
+	percent, known := readMonotonicUpgradeProgress(frame == 0)
 	cx := float64(b.Dx()) / 2
-	cy := float64(b.Dy()) * 0.78
+	// 背景 logo 按原始像素居中绘制，这里按实际像素边界预留安全间距，
+	// 保证小分辨率/高密度下进度盘也不会与中央 logo 重叠。
+	logoBottom := (float64(b.Dy())-float64(logoImageHeight))/2 + float64(logoContentBottom)
+	gap := math.Max(20, float64(b.Dy())*0.04)
+	topLimit := logoBottom + gap
+	bottomLimit := float64(b.Dy()) - gap
+	outerMax := (bottomLimit - topLimit) / 2
 	radius := math.Min(float64(b.Dy())*0.105, float64(b.Dx())*0.154)
-	if radius < 60 {
-		radius = 60
+	if outerMax > 0 && radius > outerMax/1.12 {
+		radius = outerMax / 1.12
 	}
+	if radius < 12 {
+		radius = 12
+	}
+	cy := (topLimit + bottomLimit) / 2
 	tickLen := radius * 0.12
-	if tickLen < 8 {
-		tickLen = 8
+	if tickLen < 3 {
+		tickLen = 3
 	}
 	halfW := radius * 0.014
-	if halfW < 1.5 {
-		halfW = 1.5
+	if halfW < 1.2 {
+		halfW = 1.2
 	}
 
 	// 取 OpenFDE 主 logo 的橙红渐变（主色 #B63A1E，高光 #D45929），
