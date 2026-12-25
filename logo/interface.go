@@ -455,55 +455,45 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		fillW := innerW * percent / 100
 		fillRect := image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+fillW, inner.Max.Y)
 		drawChunk(fillRect)
-		// 第二层动态：在 0..percent 已填充区间内，一个凝聚的小高光左右往返，
-		// 横向与纵向都做快速衰减，形成集中的亮点而不是松散的大光带。
-		glintW := fillW / 6
-		if glintW < 12 {
-			glintW = 12
+		// 第二层动态：在 0..percent 已填充区间内，一段与蓝色条等高的短矩形亮段左右往返。
+		segW := fillW / 5
+		if segW < 18 {
+			segW = 18
 		}
-		if glintW > 20 {
-			glintW = 20
+		if segW > 28 {
+			segW = 28
 		}
-		if glintW > fillW {
-			glintW = fillW
+		if segW > fillW {
+			segW = fillW
 		}
-		travel := fillW - glintW
+		travel := fillW - segW
 		if travel > 0 {
 			phase := frame % 24
 			if phase > 12 {
 				phase = 24 - phase
 			}
-			cx := float64(fillRect.Min.X) + float64(glintW)/2 + float64(travel)*float64(phase)/12
-			halfW := float64(glintW) / 2
-			cy := float64(inner.Min.Y+inner.Max.Y) / 2
-			halfH := float64(innerH)/2 - 1
+			sx0 := float64(fillRect.Min.X) + float64(travel)*float64(phase)/12
 			cr := fillRadius
 			if cr > fillW/2 {
 				cr = fillW / 2
 			}
 			x0 := fillRect.Min.X + cr
 			x1 := fillRect.Max.X - cr
-			if low := int(cx - halfW); low > x0 {
+			if low := int(sx0); low > x0 {
 				x0 = low
 			}
-			if high := int(cx + halfW) + 1; high < x1 {
+			if high := int(sx0 + float64(segW)); high < x1 {
 				x1 = high
 			}
 			for x := x0; x < x1; x++ {
-				u := (float64(x) + 0.5 - cx) / halfW
-				wx := 1 - u*u
-				if wx <= 0 {
+				// 仅两端 2px 柔化，主体为等高实心亮段
+				u := (float64(x) + 0.5 - sx0) / float64(segW)
+				fade := math.Min(1, math.Min(u, 1-u)*float64(segW)/2)
+				if fade <= 0 {
 					continue
 				}
-				wx *= wx
-				for y := inner.Min.Y + 1; y < inner.Max.Y-1; y++ {
-					v := (float64(y) + 0.5 - cy) / halfH
-					wy := 1 - v*v
-					if wy <= 0 {
-						continue
-					}
-					wy *= wy
-					blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), accentColor, wx*wy*0.9)
+				for y := inner.Min.Y; y < inner.Max.Y; y++ {
+					blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), accentColor, 0.8*fade)
 				}
 			}
 		}
@@ -523,7 +513,7 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 
 	// 百分比放到进度条上方居中；动态效果由进度条内的往返高光单独承担。
 	if known {
-		pctFace := getUpgradeFont(float64(barH) * 1.6)
+		pctFace := getUpgradeFont(float64(barH) * 1.9)
 		pctText := strconv.Itoa(percent) + "%"
 		pctW := (&font.Drawer{Face: pctFace}).MeasureString(pctText).Round()
 		pctX := (b.Dx() - pctW) / 2
