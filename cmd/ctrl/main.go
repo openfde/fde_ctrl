@@ -21,7 +21,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"syscall"
+	"time"
 
 	"os/exec"
 
@@ -77,9 +79,37 @@ func main() {
 	logger.Logrotate()
 	if showlogo {
 		sessionType := os.Getenv("XDG_SESSION_TYPE")
+		start := time.Now()
+		showDebugf("ENTER -show pid=%d ppid=%d exe=%s sessionType=%q DISPLAY=%q WAYLAND_DISPLAY=%q XAUTHORITY=%q XDG_RUNTIME_DIR=%q FDE_LOG_LEVEL=%q",
+			os.Getpid(), os.Getppid(), selfExe(), sessionType,
+			os.Getenv("DISPLAY"), os.Getenv("WAYLAND_DISPLAY"), os.Getenv("XAUTHORITY"),
+			os.Getenv("XDG_RUNTIME_DIR"), os.Getenv("FDE_LOG_LEVEL"))
 		logger.Warn("showlogo", fmt.Sprintf(" XDG_SESSION_TYPE: %s", sessionType), nil)
 		logo.SetUpgrading()
-		go logo.ShowLogo(sessionType)
+		showDebugf("AFTER SetUpgrading OPENFDE_UPGRADING=%q", os.Getenv("OPENFDE_UPGRADING"))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() {
+				if r := recover(); r != nil {
+					showDebugf("SHOWLOGO PANIC: %v\n%s", r, debug.Stack())
+				}
+			}()
+			showDebugf("GOROUTINE START elapsed=%v", time.Since(start))
+			logo.ShowLogo(sessionType)
+			showDebugf("GOROUTINE RETURN elapsed=%v", time.Since(start))
+		}()
+		// 诊断开关：FDE_SHOW_DEBUG_WAIT=1 时让进程保持存活，观察 ShowLogo 内部的完整轨迹。
+		if os.Getenv("FDE_SHOW_DEBUG_WAIT") == "1" {
+			showDebugf("WAIT MODE enabled: waiting for ShowLogo return or 60s")
+			select {
+			case <-done:
+				showDebugf("WAIT MODE: ShowLogo returned")
+			case <-time.After(60 * time.Second):
+				showDebugf("WAIT MODE: 60s elapsed, ShowLogo still running")
+			}
+		}
+		showDebugf("MAIN RETURN elapsed=%v (process exits here)", time.Since(start))
 		return
 	}
 	
@@ -313,4 +343,19 @@ func killSonProcess(cmds []*exec.Cmd) {
 		cmds[index].Process.Kill()
 		// cmds[index].Process.Wait()
 	}
+}
+
+// showDebugf 用 Error 级别写日志（默认日志级别会吞掉 Warn/Info），同时打到 stderr。
+func showDebugf(format string, args ...interface{}) {
+	msg := fmt.Sprintf("[showdbg] "+format, args...)
+	fmt.Fprintln(os.Stderr, msg)
+	logger.Error("show_debug", msg, nil)
+}
+
+func selfExe() string {
+	p, err := os.Readlink("/proc/self/exe")
+	if err != nil {
+		return "unknown"
+	}
+	return p
 }

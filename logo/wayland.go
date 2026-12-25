@@ -68,9 +68,12 @@ type WaylandLogo struct {
 
 
 func (logo *WaylandLogo) Show() {
+	Debugf("WAYLAND.Show: start pid=%d XDG_SESSION_TYPE=%q WAYLAND_DISPLAY=%q",
+		os.Getpid(), os.Getenv("XDG_SESSION_TYPE"), os.Getenv("WAYLAND_DISPLAY"))
 	// 检查当前环境是否为 Wayland
 	sessionType := os.Getenv("XDG_SESSION_TYPE")
 	if sessionType != "wayland" {
+		Debugf("WAYLAND.Show: abort, XDG_SESSION_TYPE=%q != wayland", sessionType)
 		logger.Error("unsupported_session", nil, errors.New("XDG_SESSION_TYPE is not wayland"))
 		return
 	}
@@ -84,9 +87,11 @@ func (logo *WaylandLogo) Show() {
 
 	display, err := client.Connect("")
 	if err != nil {
+		Debugf("WAYLAND.Show: abort, client.Connect failed: %v", err)
 		logger.Error("unable to connect to wayland server", nil, err)
 		return
 	}
+	Debugf("WAYLAND.Show: client.Connect ok")
 
 	app := &appState{
 		title:  "OpenFDE",
@@ -98,14 +103,17 @@ func (logo *WaylandLogo) Show() {
 	}
 
 	if err := app.bindRegistryGlobals(); err != nil {
+		Debugf("WAYLAND.Show: abort, bindRegistryGlobals failed: %v", err)
 		logger.Error("bindRegistryGlobals failed", nil, err)
 		app.cleanup()
 		return
 	}
+	Debugf("WAYLAND.Show: bindRegistryGlobals ok")
 
 		// Load a picture from the command line.
 	f, err := os.Open("/usr/share/backgrounds/openfde.png")
 	if err != nil {
+		Debugf("WAYLAND.Show: abort, open_image failed: %v", err)
 		logger.Error("open_image", nil, err)
 		return 
 	}
@@ -113,9 +121,11 @@ func (logo *WaylandLogo) Show() {
 
 	img, _, err := image.Decode(f)
 	if err != nil {
+		Debugf("WAYLAND.Show: abort, decode_image failed: %v", err)
 		logger.Error("decode_image", nil, err)
 		return 
 	}
+	Debugf("WAYLAND.Show: image decoded")
 	bounds := img.Bounds()
 	rgba, ok := img.(*image.RGBA)
 	if !ok {
@@ -132,16 +142,19 @@ func (logo *WaylandLogo) Show() {
 	app.frame = rgba
 
 	if err := app.initWindow(); err != nil {
+		Debugf("WAYLAND.Show: abort, initWindow failed: %v", err)
         logger.Error("initWindow_failed", nil, err)
         app.cleanup()
         return
     }
-	
+	Debugf("WAYLAND.Show: initWindow ok, entering dispatch loop")
+
 	go func() {
 		logoShowedWayland = true
 		defer close(doneWayland)
 		select {
 		case <-doneWayland:
+			Debugf("WAYLAND.Show: cleanup goroutine received done")
 			// Clean up Wayland resources
 			app.cleanup()
 		}
@@ -150,6 +163,7 @@ func (logo *WaylandLogo) Show() {
 	for !app.exit {
 		app.dispatch()
 	}
+	Debugf("WAYLAND.Show: dispatch loop exited app.exit=%v", app.exit)
 }
 
 func (app *appState) bindRegistryGlobals() error {
@@ -417,11 +431,13 @@ func (app *appState) HandleShmFormat(e client.ShmFormatEvent) {
 }
 
 func (app *appState) HandleSurfaceConfigure(e xdg_shell.SurfaceConfigureEvent) {
+	Debugf("WAYLAND.HandleSurfaceConfigure: serial=%d size=%dx%d", e.Serial, app.width, app.height)
 	app.xdgSurface.AckConfigure(e.Serial)
 
 	buffer := app.drawFrame()
 	app.surface.Attach(buffer, 0, 0)
 	app.surface.Commit()
+	Debugf("WAYLAND.HandleSurfaceConfigure: first/next frame committed")
 }
 
 func (app *appState) HandleToplevelConfigure(e xdg_shell.ToplevelConfigureEvent) {
@@ -799,7 +815,9 @@ var screenWidthWayland   uint16
 var screenHeightWayland  uint16
 
 func (logo *WaylandLogo) Dismiss() {
+	Debugf("WAYLAND.Dismiss: start pid=%d logoShowedWayland=%v", os.Getpid(), logoShowedWayland)
 	if logoShowedWayland == false {
+		Debugf("WAYLAND.Dismiss: abort, logoShowedWayland==false")
 		return
 	}
 	logger.Warn(fmt.Sprintf("Dismiss Wayland screen size: %dx%d", screenWidthWayland, screenHeightWayland), nil)

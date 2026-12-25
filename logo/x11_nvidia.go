@@ -106,9 +106,12 @@ func buildImageBuffer(img image.Image, w, h, bpp int, order byte,
 // ---------- 显示 ----------
 
 func (logo *X11Logo) showWithPutImage() {
+	Debugf("X11_NVIDIA.Show: start pid=%d XDG_SESSION_TYPE=%q DISPLAY=%q",
+		os.Getpid(), os.Getenv("XDG_SESSION_TYPE"), os.Getenv("DISPLAY"))
 	// 检查当前环境是否为 X11
 	sessionType := os.Getenv("XDG_SESSION_TYPE")
 	if sessionType != "x11" {
+		Debugf("X11_NVIDIA.Show: abort, XDG_SESSION_TYPE=%q != x11", sessionType)
 		logger.Error("unsupported_session", nil, errors.New("XDG_SESSION_TYPE is not x11"))
 		return
 	}
@@ -399,6 +402,7 @@ func (logo *X11Logo) showWithPutImage() {
 	drawAll()
 	_ = xproto.MapWindow(X, wid)
 	X.Sync()
+	Debugf("X11_NVIDIA.Show: window drawn and mapped, entering poll loop")
 
 	cancelCh := make(chan struct{})
 	nvMu.Lock()
@@ -433,6 +437,7 @@ loop:
 		}
 		switch ev.(type) {
 		case xproto.UnmapNotifyEvent:
+			Debugf("X11_NVIDIA.Show: poll loop exit on UnmapNotifyEvent")
 			break loop
 		case xproto.ExposeEvent:
 			// 被遮挡/搬动后重画（用同一份缓冲，不碰 XRender）
@@ -490,6 +495,7 @@ func scheduleNvidiaDismissLocked(cancelCh chan struct{}) {
 //   - 已经显示 → 排一个 nvidiaDismissDelay（3s）的延时销毁
 //     （xgb 的 Conn 不适合多协程并发写，真正的 DestroyWindow 仍由 Show 那个协程做）。
 func (logo *X11Logo) dismissWithPutImage() {
+	Debugf("X11_NVIDIA.Dismiss: start")
 	// 检查当前环境是否为 X11
 	if os.Getenv("XDG_SESSION_TYPE") != "x11" {
 		return

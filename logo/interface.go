@@ -1,6 +1,7 @@
 package logo
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -28,14 +29,24 @@ type Logo interface {
 
 
 
+// Debugf 用 Error 级别写日志（默认日志级别会吞掉 Warn/Info），同时打到 stderr。
+func Debugf(format string, args ...interface{}) {
+	msg := fmt.Sprintf("[showdbg] "+format, args...)
+	fmt.Fprintln(os.Stderr, msg)
+	logger.Error("show_debug", msg, nil)
+}
+
 func ShowLogo(xdgSessionType string) {
 	var logo Logo
 	if xdgSessionType == "wayland" {
 		logo = &WaylandLogo{}
+		Debugf("ShowLogo: selected WaylandLogo")
 	} else {
 		logo = &X11Logo{}
+		Debugf("ShowLogo: selected X11Logo (xdgSessionType=%q)", xdgSessionType)
 	}
 	logo.Show()
+	Debugf("ShowLogo: Show() returned")
 }
 
 func DismissLogo(xdgSessionType string) {
@@ -45,7 +56,9 @@ func DismissLogo(xdgSessionType string) {
 	} else {
 		logo = &X11Logo{}
 	}
+	Debugf("DismissLogo: start (xdgSessionType=%q)", xdgSessionType)
 	logo.Dismiss()
+	Debugf("DismissLogo: done")
 }
 
 func setDensity(density int) {
@@ -95,6 +108,7 @@ const ENV_OPENFDE_UPGRADING = "OPENFDE_UPGRADING"
 
 func SetUpgrading() {
 	os.Setenv(ENV_OPENFDE_UPGRADING, "1")
+	Debugf("SetUpgrading: %s=%q", ENV_OPENFDE_UPGRADING, os.Getenv(ENV_OPENFDE_UPGRADING))
 }
 
 

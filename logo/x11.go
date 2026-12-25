@@ -83,33 +83,44 @@ type X11Logo struct {
 }
 
 func (logo *X11Logo) Show() {
-	if isNvidiaGPU() {
+	nvidia := isNvidiaGPU()
+	Debugf("X11.Show: start pid=%d nvidia=%v XDG_SESSION_TYPE=%q DISPLAY=%q XAUTHORITY=%q UPGRADING=%q",
+		os.Getpid(), nvidia, os.Getenv("XDG_SESSION_TYPE"), os.Getenv("DISPLAY"),
+		os.Getenv("XAUTHORITY"), os.Getenv(ENV_OPENFDE_UPGRADING))
+	if nvidia {
 		logo.showWithPutImage()
+		Debugf("X11.Show: showWithPutImage returned")
 		return
 	}
 	// 检查当前环境是否为 X11
 	sessionType := os.Getenv("XDG_SESSION_TYPE")
 	if sessionType != "x11" {
+		Debugf("X11.Show: abort, XDG_SESSION_TYPE=%q != x11", sessionType)
 		logger.Error("unsupported_session", nil, errors.New("XDG_SESSION_TYPE is not x11"))
 		return
 	}
 	// 检查是否存在 DISPLAY 变量
 	display := os.Getenv("DISPLAY")
 	if display == "" {
+		Debugf("X11.Show: abort, DISPLAY is empty")
 		return
 	}
 
 	// Miscellaneous X11 initialization.
 	X, err := xgb.NewConn()
 	if err != nil {
+		Debugf("X11.Show: abort, xgb.NewConn failed: %v", err)
 		logger.Error("new_x_connection", nil, err)
 		return
 	}
+	Debugf("X11.Show: xgb.NewConn ok")
 
 	if err := render.Init(X); err != nil {
+		Debugf("X11.Show: abort, render.Init failed: %v", err)
 		logger.Error("init_render", nil, err)
 		return
 	}
+	Debugf("X11.Show: render.Init ok")
 
 	// 初始化 RandR（用于获取主显示器）
 	randrSupported := false
@@ -189,6 +200,8 @@ func (logo *X11Logo) Show() {
 	screenWidthGlobal, screenHeightGlobal = screenWidth, screenHeight
 
 	img := CenterTileOpenFDE(int(screenWidth), int(screenHeight))
+	Debugf("X11.Show: CenterTileOpenFDE done nil=%v screen=%dx%d offset=(%d,%d)",
+		img == nil, screenWidth, screenHeight, screenX, screenY)
 
 	visual, depth := screen.RootVisual, screen.RootDepth
 
@@ -219,10 +232,12 @@ Depths:
 
 	format, ok := formats[depth]
 	if !ok {
+		Debugf("X11.Show: abort, unsupported depth=%d", depth)
 		logger.Error("unsupported_depth", nil, nil)
 		return
 
 	}
+	Debugf("X11.Show: visual=%d depth=%d", visual, depth)
 
 	mid, err := xproto.NewColormapId(X)
 	if err != nil {
@@ -332,9 +347,11 @@ Depths:
 	}
 
 	_ = xproto.MapWindow(X, wid)
+	Debugf("X11.Show: window created and mapped wid=%d size=%dx%d", wid, windowWidth, windowHeight)
 
 	pformats, err := render.QueryPictFormats(X).Reply()
 	if err != nil {
+		Debugf("X11.Show: abort, query_pict_formats failed: %v", err)
 		logger.Error("query_pict_formats", nil, err)
 		return
 	}
@@ -495,11 +512,13 @@ Depths:
 	// 用于存储窗口当前尺寸（缓存，在 Expose 中也会实时获取）
 	var winWidth, winHeight uint16 = windowWidth, windowHeight
 
+	Debugf("X11.Show: before event loop, shm ready, setting logoShowedx11")
 	go func() {
 		logoShowedx11 = true
 		defer close(done)
 		select {
 		case <-done:
+			Debugf("X11.Show: cleanup goroutine received done")
 			// Clean up X11 resources
 			render.FreePicture(X, pid)
 			render.FreePicture(X, pixpicid)
@@ -510,19 +529,23 @@ Depths:
 			X.Close()
 		}
 	}()
+	Debugf("X11.Show: entering event loop")
 	for {
 		ev, xerr := X.WaitForEvent()
 		if xerr != nil {
+			Debugf("X11.Show: event loop exit on xerr=%v", xerr)
 			logger.Error("x_event", nil, xerr)
 			return
 		}
 		if ev == nil {
+			Debugf("X11.Show: event loop exit on ev==nil")
 			return
 		}
 
 		//log.Printf("Event: %s\n", ev)
 		switch e := ev.(type) {
 		case xproto.UnmapNotifyEvent:
+			Debugf("X11.Show: event loop exit on UnmapNotifyEvent")
 			return
 
 		case xproto.ConfigureNotifyEvent:
@@ -570,11 +593,14 @@ var screenWidthGlobal uint16
 var screenHeightGlobal uint16
 
 func (logo *X11Logo) Dismiss() {
+	Debugf("X11.Dismiss: start pid=%d nvidia=%v logoShowedx11=%v", os.Getpid(), isNvidiaGPU(), logoShowedx11)
 	if isNvidiaGPU() {
 		logo.dismissWithPutImage()
+		Debugf("X11.Dismiss: dismissWithPutImage returned")
 		return
 	}
 	if logoShowedx11 == false {
+		Debugf("X11.Dismiss: abort, logoShowedx11==false")
 		return
 	}
 	logger.Warn(fmt.Sprintf("screen size: %dx%d", screenWidthGlobal, screenHeightGlobal), nil)
@@ -590,16 +616,20 @@ func (logo *X11Logo) Dismiss() {
 	// 检查当前环境是否为 X11
 	sessionType := os.Getenv("XDG_SESSION_TYPE")
 	if sessionType != "x11" {
+		Debugf("X11.Dismiss: abort, XDG_SESSION_TYPE=%q", sessionType)
 		return
 	}
 
 	// 检查是否存在 DISPLAY 变量
 	display := os.Getenv("DISPLAY")
 	if display == "" {
+		Debugf("X11.Dismiss: abort, DISPLAY is empty")
 		return
 	}
 	// 发送关闭信号
+	Debugf("X11.Dismiss: sending done signal")
 	done <- struct{}{}
+	Debugf("X11.Dismiss: done signal sent")
 }
 
 
