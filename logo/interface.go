@@ -1,6 +1,7 @@
 package logo
 
 import (
+	_ "embed"
 	"fde_ctrl/conf"
 	"fde_ctrl/logger"
 	"image"
@@ -21,6 +22,26 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 )
+
+//go:embed fonts/Ubuntu-L.ttf
+var embeddedFontData []byte
+
+var (
+	embeddedFontOnce sync.Once
+	embeddedFont     *opentype.Font
+)
+
+func getEmbeddedFont() *opentype.Font {
+	embeddedFontOnce.Do(func() {
+		ft, err := opentype.Parse(embeddedFontData)
+		if err != nil {
+			logger.Error("parse_embedded_font_failed", nil, err)
+			return
+		}
+		embeddedFont = ft
+	})
+	return embeddedFont
+}
 
 type Logo interface {
 	// SetUpgrading()
@@ -185,7 +206,22 @@ func getUpgradeFont(fontSize float64) font.Face {
 }
 
 func loadFontFace(fontSize float64) font.Face {
+	// 优先使用内嵌字体，完全不依赖宿主机安装的字体文件。
+	if ft := getEmbeddedFont(); ft != nil {
+		if f, err := opentype.NewFace(ft, &opentype.FaceOptions{
+			Size:    fontSize,
+			DPI:     72,
+			Hinting: font.HintingFull,
+		}); err == nil {
+			return f
+		}
+	}
+	// 兜底：opentype.Parse 不支持 .ttc 集合，仅尝试标准 .ttf/.otf。
 	candidates := []string{
+		"/usr/share/fonts/truetype/ubuntu/Ubuntu-L.ttf",
+		"/usr/share/fonts/truetype/noto/NotoSansDisplay-Regular.ttf",
+		"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+		"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 		"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
 		"/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
@@ -235,6 +271,38 @@ func drawTextWithShadow(dst *image.RGBA, text string, face font.Face, x, y int) 
 		Dot:  fixed.P(x, y),
 	}
 	d.DrawString(text)
+}
+
+// measureTrackedText 计算带字距的文本宽度（不含最后一个字符后的字距）。
+func measureTrackedText(text string, face font.Face, tracking int) int {
+	w := 0
+	for _, r := range text {
+		adv, _ := face.GlyphAdvance(r)
+		w += adv.Round()
+	}
+	if len([]rune(text)) > 1 {
+		w += tracking * (len([]rune(text)) - 1)
+	}
+	return w
+}
+
+// drawTrackedTextWithShadow 逐字绘制带字距的标题，营造更舒展的现代排版观感。
+func drawTrackedTextWithShadow(dst *image.RGBA, text string, face font.Face, x, y, tracking int) {
+	drawTracked := func(spacing int, c color.RGBA) {
+		d := &font.Drawer{
+			Dst:  dst,
+			Src:  image.NewUniform(c),
+			Face: face,
+			Dot:  fixed.P(x+spacing, y+spacing),
+		}
+		for _, r := range text {
+			d.DrawString(string(r))
+			adv, _ := face.GlyphAdvance(r)
+			d.Dot.X += adv + fixed.I(tracking)
+		}
+	}
+	drawTracked(2, color.RGBA{32, 32, 32, 255})
+	drawTracked(0, color.RGBA{242, 245, 249, 255})
 }
 
 // DrawInstallingText overlays centered bottom text with a subtle shadow.
@@ -347,9 +415,10 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	if titleY < int(fontSize) {
 		titleY = b.Dy()/3 - lift/2
 	}
-	titleW := (&font.Drawer{Face: face}).MeasureString(title).Round()
+	titleTracking := int(fontSize * 0.14)
+	titleW := measureTrackedText(title, face, titleTracking)
 	titleX := (b.Dx() - titleW) / 2
-	drawTextWithShadow(dst, title, face, titleX, titleY)
+	drawTrackedTextWithShadow(dst, title, face, titleX, titleY, titleTracking)
 
 	// 进度条：圆角外框 + 凹槽 + 渐变 chunk + 柔和高光
 	percent, known := readUpgradeProgress()
@@ -388,7 +457,7 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	fillBottom := color.RGBA{43, 127, 209, 255}
 	fillHighlight := color.RGBA{184, 228, 255, 255}
 	fillShade := color.RGBA{36, 105, 176, 255}
-	accentColor := color.RGBA{135, 233, 216, 255}
+	accentColor := color.RGBA{124, 242, 214, 255}
 
 	fillGrad := func(t float64) color.RGBA {
 		if t < 0.5 {
@@ -453,7 +522,7 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 			}
 			if x1 > x0 {
 				for x := x0; x < x1; x++ {
-					alpha := math.Sin(math.Pi*float64(x-bx0)/float64(bandW)) * 0.45
+					alpha := math.Sin(math.Pi*float64(x-bx0)/float64(bandW)) * 0.65
 					if alpha <= 0 {
 						continue
 					}
