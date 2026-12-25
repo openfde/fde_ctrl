@@ -4,7 +4,6 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -223,9 +222,9 @@ func loadFontFace(fontSize float64) font.Face {
 func drawTextWithShadow(dst *image.RGBA, text string, face font.Face, x, y int) {
 	shadow := &font.Drawer{
 		Dst:  dst,
-		Src:  image.NewUniform(color.RGBA{0, 0, 0, 180}),
+		Src:  image.NewUniform(color.RGBA{32, 32, 32, 255}),
 		Face: face,
-		Dot:  fixed.P(x+2, y+2),
+		Dot:  fixed.P(x + 2, y + 2),
 	}
 	shadow.DrawString(text)
 	d := &font.Drawer{
@@ -253,8 +252,9 @@ func DrawInstallingText(src image.Image, text string, fontSize float64) *image.R
 	return dst
 }
 
-// renderUpgradeFrame 在缓存底图上叠加旋转指示器、动态 "Upgrading..." 标题与进度条。
-// frame 每帧递增，由调用方以固定间隔驱动；进度来源为 deb postinst 写入的进度文件。
+// renderUpgradeFrame 在缓存底图上叠加静态 "Upgrading" 标题与带轻微高光动效的进度条。
+// frame 每帧递增，仅驱动进度条内的柔和高光；进度来源为 deb postinst 写入的进度文件。
+// 所有叠加色均为完全不透明，并用 draw.Src 写入，避免 X11 ARGB pixmap 合成出现杂色线条。
 func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	b := base.Bounds()
 	dst := image.NewRGBA(b)
@@ -268,38 +268,16 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		fontSize = 56
 	}
 	face := getUpgradeFont(fontSize)
-	dots := strings.Repeat(".", (frame/3)%4)
-	title := "Upgrading" + dots
+	const title = "Upgrading"
 	titleY := b.Dy() - int(fontSize*2.35)
 	if titleY < int(fontSize) {
 		titleY = b.Dy() / 3
 	}
 	titleW := (&font.Drawer{Face: face}).MeasureString(title).Round()
 	titleX := (b.Dx() - titleW) / 2
-
-	// 标题左侧的 8 点旋转指示器
-	spinnerR := int(fontSize * 0.32)
-	spinnerCX := titleX - spinnerR - int(fontSize*0.7)
-	spinnerCY := titleY - int(fontSize*0.35)
-	if spinnerCX > spinnerR {
-		r := 3
-		if fontSize > 80 {
-			r = 5
-		}
-		for k := 0; k < 8; k++ {
-			angle := float64(k) * 3.141592653589793 / 4
-			px := spinnerCX + int(float64(spinnerR)*math.Cos(angle))
-			py := spinnerCY + int(float64(spinnerR)*math.Sin(angle))
-			col := color.RGBA{120, 120, 120, 255}
-			if k == frame%8 {
-				col = color.RGBA{255, 255, 255, 255}
-			}
-			draw.Draw(dst, image.Rect(px-r, py-r, px+r, py+r), &image.Uniform{col}, image.Point{}, draw.Over)
-		}
-	}
 	drawTextWithShadow(dst, title, face, titleX, titleY)
 
-	// 进度条
+	// 进度条：先画完整不透明外框，再画内部底色，保证上下左右四边全部闭合。
 	percent, known := readUpgradeProgress()
 	barW := b.Dx() / 2
 	if barW > 720 {
@@ -320,28 +298,50 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	if barY < titleY+int(fontSize*1.15) {
 		barY = b.Dy() - barH - 16
 	}
+	borderW := 2
 	bar := image.Rect(barX, barY, barX+barW, barY+barH)
-	draw.Draw(dst, bar, &image.Uniform{color.RGBA{35, 35, 35, 230}}, image.Point{}, draw.Over)
-	fill := color.RGBA{77, 163, 255, 255}
-	if known {
-		fw := barW * percent / 100
-		if fw > 0 {
-			draw.Draw(dst, image.Rect(barX, barY, barX+fw, barY+barH), &image.Uniform{fill}, image.Point{}, draw.Over)
+	inner := image.Rect(barX+borderW, barY+borderW, barX+barW-borderW, barY+barH-borderW)
+	borderColor := color.RGBA{210, 214, 220, 255}
+	trackColor := color.RGBA{42, 46, 52, 255}
+	fillColor := color.RGBA{86, 166, 226, 255}
+	sheenColor := color.RGBA{150, 208, 245, 255}
+	draw.Draw(dst, bar, &image.Uniform{borderColor}, image.Point{}, draw.Src)
+	draw.Draw(dst, inner, &image.Uniform{trackColor}, image.Point{}, draw.Src)
+
+	innerW := inner.Dx()
+	if known && percent > 0 {
+		fillW := innerW * percent / 100
+		fillRect := image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+fillW, inner.Max.Y)
+		draw.Draw(dst, fillRect, &image.Uniform{fillColor}, image.Point{}, draw.Src)
+		// 只在进度条内加一道缓慢扫过的柔和亮带，标题保持完全静止。
+		sheenW := innerW / 6
+		if sheenW < 16 {
+			sheenW = 16
+		}
+		travel := fillW + sheenW
+		pos := (frame * 6) % travel
+		sx0 := inner.Min.X + pos - sheenW
+		if sx0 < inner.Min.X {
+			sx0 = inner.Min.X
+		}
+		sx1 := sx0 + sheenW
+		if sx1 > fillRect.Max.X {
+			sx1 = fillRect.Max.X
+		}
+		if sx1 > sx0 {
+			draw.Draw(dst, image.Rect(sx0, inner.Min.Y, sx1, inner.Max.Y), &image.Uniform{sheenColor}, image.Point{}, draw.Src)
 		}
 	} else {
-		// 尚无进度数据时显示往返滑动的不确定进度块
-		chunkW := barW / 5
+		// 尚无进度数据时，滑动一段柔和亮块提示安装正在进行。
+		chunkW := innerW / 5
 		phase := frame % 20
 		if phase >= 10 {
 			phase = 20 - phase
 		}
-		cx := barX + (barW-chunkW)*phase/10
-		draw.Draw(dst, image.Rect(cx, barY, cx+chunkW, barY+barH), &image.Uniform{fill}, image.Point{}, draw.Over)
+		cx := inner.Min.X + (innerW-chunkW)*phase/10
+		draw.Draw(dst, image.Rect(cx, inner.Min.Y, cx+chunkW, inner.Max.Y), &image.Uniform{fillColor}, image.Point{}, draw.Src)
 	}
-	// 边框与百分比文字
-	border := color.RGBA{200, 200, 200, 160}
-	draw.Draw(dst, image.Rect(barX, barY, barX+barW, barY+1), &image.Uniform{border}, image.Point{}, draw.Over)
-	draw.Draw(dst, image.Rect(barX, barY+barH-1, barX+barW, barY+barH), &image.Uniform{border}, image.Point{}, draw.Over)
+
 	if known {
 		pctText := strconv.Itoa(percent) + "%"
 		pctFace := getUpgradeFont(float64(barH) * 1.8)
