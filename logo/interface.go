@@ -1,17 +1,18 @@
 package logo
 
 import (
+	"fde_ctrl/conf"
+	"fde_ctrl/logger"
 	"image"
 	"image/color"
 	"image/draw"
+	"math"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"fde_ctrl/conf"
-	"fde_ctrl/logger"
-	"os/exec"
 
 
 	"golang.org/x/image/font"
@@ -252,9 +253,80 @@ func DrawInstallingText(src image.Image, text string, fontSize float64) *image.R
 	return dst
 }
 
-// renderUpgradeFrame 在缓存底图上叠加静态 "Upgrading" 标题与带轻微高光动效的进度条。
-// frame 每帧递增，仅驱动进度条内的柔和高光；进度来源为 deb postinst 写入的进度文件。
-// 所有叠加色均为完全不透明，并用 draw.Src 写入，避免 X11 ARGB pixmap 合成出现杂色线条。
+func mixRGBA(a, b color.RGBA, t float64) color.RGBA {
+	return color.RGBA{
+		R: uint8(float64(a.R)*(1-t) + float64(b.R)*t + 0.5),
+		G: uint8(float64(a.G)*(1-t) + float64(b.G)*t + 0.5),
+		B: uint8(float64(a.B)*(1-t) + float64(b.B)*t + 0.5),
+		A: 255,
+	}
+}
+
+// blendOpaquePixel 只在不透明底图上做颜色混合，保证结果 alpha 恒为 255。
+func blendOpaquePixel(pix []byte, off int, c color.RGBA, alpha float64) {
+	if alpha >= 1 {
+		pix[off] = c.R
+		pix[off+1] = c.G
+		pix[off+2] = c.B
+		pix[off+3] = 255
+		return
+	}
+	if alpha <= 0 {
+		return
+	}
+	inv := 1 - alpha
+	pix[off] = uint8(float64(pix[off])*inv + float64(c.R)*alpha + 0.5)
+	pix[off+1] = uint8(float64(pix[off+1])*inv + float64(c.G)*alpha + 0.5)
+	pix[off+2] = uint8(float64(pix[off+2])*inv + float64(c.B)*alpha + 0.5)
+	pix[off+3] = 255
+}
+
+// fillRoundedGradient 绘制带抗锯齿圆角与纵向渐变的矩形，Qt Fusion 风格进度条的基础图元。
+func fillRoundedGradient(dst *image.RGBA, r image.Rectangle, radius int, grad func(float64) color.RGBA) {
+	r = r.Intersect(dst.Bounds())
+	w, h := r.Dx(), r.Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if radius < 0 {
+		radius = 0
+	}
+	if radius > w/2 {
+		radius = w / 2
+	}
+	if radius > h/2 {
+		radius = h / 2
+	}
+	left := float64(r.Min.X + radius)
+	right := float64(r.Max.X - radius)
+	top := float64(r.Min.Y + radius)
+	bottom := float64(r.Max.Y - radius)
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		c := grad((float64(y-r.Min.Y) + 0.5) / float64(h))
+		cy := float64(y) + 0.5
+		ny := math.Min(math.Max(cy, top), bottom)
+		for x := r.Min.X; x < r.Max.X; x++ {
+			coverage := 1.0
+			if radius > 0 {
+				cx := float64(x) + 0.5
+				nx := math.Min(math.Max(cx, left), right)
+				coverage = float64(radius) + 0.5 - math.Hypot(cx-nx, cy-ny)
+				if coverage <= 0 {
+					continue
+				}
+				if coverage > 1 {
+					coverage = 1
+				}
+			}
+			blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), c, coverage)
+		}
+	}
+}
+
+// renderUpgradeFrame 在缓存底图上叠加静态 "Upgrading" 标题与 Qt Fusion 风格进度条。
+// 进度条包含圆角凹槽、纵向渐变圆角 chunk、斜面高光与缓慢扫过的柔和高光；
+// frame 仅驱动高光位置，进度来源为 deb postinst 写入的进度文件。
+// 所有混合都在不透明底图上完成，最终帧每个像素 alpha 恒为 255，避免 X11 ARGB 混色杂线。
 func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	b := base.Bounds()
 	dst := image.NewRGBA(b)
@@ -267,17 +339,19 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	if fontSize < 56 {
 		fontSize = 56
 	}
+	// lift 让标题、进度条与百分比整体上移，给屏幕底部留出空间
+	lift := int(fontSize * 0.8)
 	face := getUpgradeFont(fontSize)
 	const title = "Upgrading"
-	titleY := b.Dy() - int(fontSize*2.35)
+	titleY := b.Dy() - int(fontSize*2.35) - lift
 	if titleY < int(fontSize) {
-		titleY = b.Dy() / 3
+		titleY = b.Dy()/3 - lift/2
 	}
 	titleW := (&font.Drawer{Face: face}).MeasureString(title).Round()
 	titleX := (b.Dx() - titleW) / 2
 	drawTextWithShadow(dst, title, face, titleX, titleY)
 
-	// 进度条：先画完整不透明外框，再画内部底色，保证上下左右四边全部闭合。
+	// 进度条：圆角外框 + 凹槽 + 渐变 chunk + 柔和高光
 	percent, known := readUpgradeProgress()
 	barW := b.Dx() / 2
 	if barW > 720 {
@@ -294,52 +368,104 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		barH = 20
 	}
 	barX := (b.Dx() - barW) / 2
-	barY := b.Dy() - int(fontSize*1.05)
+	barY := b.Dy() - int(fontSize*1.05) - lift
 	if barY < titleY+int(fontSize*1.15) {
-		barY = b.Dy() - barH - 16
+		barY = b.Dy() - barH - 16 - lift
 	}
-	borderW := 2
+	barRadius := 6
+	if barRadius > barH/2 {
+		barRadius = barH / 2
+	}
 	bar := image.Rect(barX, barY, barX+barW, barY+barH)
-	inner := image.Rect(barX+borderW, barY+borderW, barX+barW-borderW, barY+barH-borderW)
-	borderColor := color.RGBA{210, 214, 220, 255}
-	trackColor := color.RGBA{42, 46, 52, 255}
-	fillColor := color.RGBA{86, 166, 226, 255}
-	sheenColor := color.RGBA{150, 208, 245, 255}
-	draw.Draw(dst, bar, &image.Uniform{borderColor}, image.Point{}, draw.Src)
-	draw.Draw(dst, inner, &image.Uniform{trackColor}, image.Point{}, draw.Src)
+	inner := image.Rect(barX+1, barY+1, barX+barW-1, barY+barH-1)
+
+	borderTop := color.RGBA{154, 165, 177, 255}
+	borderBottom := color.RGBA{116, 126, 138, 255}
+	trackTop := color.RGBA{36, 40, 46, 255}
+	trackBottom := color.RGBA{52, 57, 65, 255}
+	fillTop := color.RGBA{108, 196, 255, 255}
+	fillMid := color.RGBA{61, 155, 233, 255}
+	fillBottom := color.RGBA{43, 127, 209, 255}
+	fillHighlight := color.RGBA{184, 228, 255, 255}
+	fillShade := color.RGBA{36, 105, 176, 255}
+	sheenColor := color.RGBA{224, 244, 255, 255}
+
+	fillGrad := func(t float64) color.RGBA {
+		if t < 0.5 {
+			return mixRGBA(fillTop, fillMid, t*2)
+		}
+		return mixRGBA(fillMid, fillBottom, (t-0.5)*2)
+	}
+	trackGrad := func(t float64) color.RGBA { return mixRGBA(trackTop, trackBottom, t) }
+	borderGrad := func(t float64) color.RGBA { return mixRGBA(borderTop, borderBottom, t) }
+
+	fillRoundedGradient(dst, bar, barRadius, borderGrad)
+	fillRoundedGradient(dst, inner, barRadius-1, trackGrad)
 
 	innerW := inner.Dx()
+	innerH := inner.Dy()
+	fillRadius := innerH / 2
+	drawChunk := func(chunk image.Rectangle) {
+		r := fillRadius
+		if r > chunk.Dx()/2 {
+			r = chunk.Dx() / 2
+		}
+		fillRoundedGradient(dst, chunk, r, fillGrad)
+		if chunk.Dx() > 2*r {
+			for x := chunk.Min.X + r; x < chunk.Max.X-r; x++ {
+				blendOpaquePixel(dst.Pix, dst.PixOffset(x, inner.Min.Y), fillHighlight, 0.85)
+				blendOpaquePixel(dst.Pix, dst.PixOffset(x, inner.Max.Y-1), fillShade, 0.85)
+			}
+		}
+	}
+
 	if known && percent > 0 {
 		fillW := innerW * percent / 100
 		fillRect := image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+fillW, inner.Max.Y)
-		draw.Draw(dst, fillRect, &image.Uniform{fillColor}, image.Point{}, draw.Src)
-		// 只在进度条内加一道缓慢扫过的柔和亮带，标题保持完全静止。
-		sheenW := innerW / 6
-		if sheenW < 16 {
-			sheenW = 16
+		drawChunk(fillRect)
+		// 横向淡入淡出的柔和高光缓慢扫过填充区，标题保持完全静止。
+		sheenW := innerW / 4
+		if sheenW < 48 {
+			sheenW = 48
 		}
 		travel := fillW + sheenW
 		pos := (frame * 6) % travel
-		sx0 := inner.Min.X + pos - sheenW
-		if sx0 < inner.Min.X {
-			sx0 = inner.Min.X
+		sx0 := fillRect.Min.X + pos - sheenW
+		cr := fillRadius
+		if cr > fillW/2 {
+			cr = fillW / 2
 		}
-		sx1 := sx0 + sheenW
-		if sx1 > fillRect.Max.X {
-			sx1 = fillRect.Max.X
+		x0 := fillRect.Min.X + cr
+		x1 := fillRect.Max.X - cr
+		if x0 < sx0 {
+			x0 = sx0
 		}
-		if sx1 > sx0 {
-			draw.Draw(dst, image.Rect(sx0, inner.Min.Y, sx1, inner.Max.Y), &image.Uniform{sheenColor}, image.Point{}, draw.Src)
+		if x1 > sx0+sheenW {
+			x1 = sx0 + sheenW
+		}
+		if x1 > x0 {
+			for x := x0; x < x1; x++ {
+				alpha := math.Sin(math.Pi*float64(x-sx0)/float64(sheenW)) * 0.32
+				if alpha <= 0 {
+					continue
+				}
+				for y := inner.Min.Y + 2; y < inner.Max.Y-2; y++ {
+					blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), sheenColor, alpha)
+				}
+			}
 		}
 	} else {
-		// 尚无进度数据时，滑动一段柔和亮块提示安装正在进行。
+		// 尚无进度数据时，滑动一段圆角渐变亮块提示安装正在进行。
 		chunkW := innerW / 5
+		if chunkW < 48 {
+			chunkW = 48
+		}
 		phase := frame % 20
 		if phase >= 10 {
 			phase = 20 - phase
 		}
 		cx := inner.Min.X + (innerW-chunkW)*phase/10
-		draw.Draw(dst, image.Rect(cx, inner.Min.Y, cx+chunkW, inner.Max.Y), &image.Uniform{fillColor}, image.Point{}, draw.Src)
+		drawChunk(image.Rect(cx, inner.Min.Y, cx+chunkW, inner.Max.Y))
 	}
 
 	if known {
@@ -350,7 +476,12 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		if pctX+pctW >= b.Dx() {
 			pctX = barX + barW - pctW
 		}
-		drawTextWithShadow(dst, pctText, pctFace, pctX, barY-int(float64(barH)*0.2))
+		// font.Drawer 的 Dot.Y 是基线，按字体度量把文字垂直居中到进度条中线
+		m := pctFace.Metrics()
+		ascent := int(float64(m.Ascent) / 64)
+		descent := int(float64(m.Descent) / 64)
+		pctY := barY + barH/2 + (ascent+descent)/2
+		drawTextWithShadow(dst, pctText, pctFace, pctX, pctY)
 	}
 	return dst
 }
