@@ -436,8 +436,8 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 
 	percent, known := readUpgradeProgress()
 	cx := float64(b.Dx()) / 2
-	cy := float64(b.Dy()) * 0.74
-	radius := math.Min(float64(b.Dy())*0.15, float64(b.Dx())*0.22)
+	cy := float64(b.Dy()) * 0.78
+	radius := math.Min(float64(b.Dy())*0.105, float64(b.Dx())*0.154)
 	if radius < 60 {
 		radius = 60
 	}
