@@ -10,6 +10,8 @@ import (
 	"os"
 	"fmt"
 	"errors"
+	"sync"
+	"time"
 	"golang.org/x/sys/unix"
 
 	"github.com/rajveermalviya/go-wayland/wayland/client"
@@ -55,6 +57,10 @@ type appState struct {
 	outputsByID    map[uint32]*client.Output              // 对象ID -> Output代理
 	outputModes    map[uint32]struct{ w, h uint16 }       // 输出ID -> 当前模式尺寸
 	enteredOutputs map[uint32]*client.Output              // 当前surface所在的输出（按ID索引）
+
+	baseFrame  *image.RGBA
+	frameIndex int
+	drawMu     sync.Mutex
 }
 
 type pointerEvent struct {
@@ -136,7 +142,21 @@ func (logo *WaylandLogo) Show() {
         app.cleanup()
         return
     }
-	
+
+	if os.Getenv(ENV_OPENFDE_UPGRADING) == "1" {
+		go func() {
+			ticker := time.NewTicker(upgradeFrameInterval)
+			defer ticker.Stop()
+			for !app.exit {
+				<-ticker.C
+				if app.exit {
+					return
+				}
+				app.refreshUpgradeFrame()
+			}
+		}()
+	}
+
 	go func() {
 		logoShowedWayland = true
 		defer close(doneWayland)
@@ -417,6 +437,8 @@ func (app *appState) HandleShmFormat(e client.ShmFormatEvent) {
 }
 
 func (app *appState) HandleSurfaceConfigure(e xdg_shell.SurfaceConfigureEvent) {
+	app.drawMu.Lock()
+	defer app.drawMu.Unlock()
 	app.xdgSurface.AckConfigure(e.Serial)
 
 	buffer := app.drawFrame()
@@ -437,39 +459,55 @@ func (app *appState) HandleToplevelConfigure(e xdg_shell.ToplevelConfigureEvent)
 	if width == app.width && height == app.height {
 		return
 	}
+	app.drawMu.Lock()
+	defer app.drawMu.Unlock()
 	app.width = width
 	app.height = height
 
 	app.frame = app.createLetterboxedFrame()
 }
 
-// createLetterboxedFrame 创建保持原始宽高比、居中显示的画布（带黑边）
+// createLetterboxedFrame 创建保持原始宽高比、居中显示的画布（带黑边），
+// 升级模式下叠加动画与进度条；底图只生成一次并缓存到 baseFrame。
 func (app *appState) createLetterboxedFrame() *image.RGBA {
-	screenWidth := int(app.width)
-	screenHeight := int(app.height)
-	imgWidth := app.pImage.Bounds().Dx()
-	imgHeight := app.pImage.Bounds().Dy()
+	var canvas *image.RGBA
+	if app.baseFrame != nil && app.baseFrame.Bounds().Dx() == int(app.width) && app.baseFrame.Bounds().Dy() == int(app.height) {
+		canvas = image.NewRGBA(app.baseFrame.Bounds())
+		draw.Draw(canvas, canvas.Bounds(), app.baseFrame, canvas.Bounds().Min, draw.Src)
+	} else {
+		screenWidth := int(app.width)
+		screenHeight := int(app.height)
+		imgWidth := app.pImage.Bounds().Dx()
+		imgHeight := app.pImage.Bounds().Dy()
 
-	canvas := image.NewRGBA(image.Rect(0, 0, screenWidth, screenHeight))
-	var sRGBBackgroundOfLogo color.RGBA = color.RGBA{61, 60, 54, 255}
-	draw.Draw(canvas, canvas.Bounds(), &image.Uniform{sRGBBackgroundOfLogo}, image.Point{}, draw.Src)
+		canvas = image.NewRGBA(image.Rect(0, 0, screenWidth, screenHeight))
+		var sRGBBackgroundOfLogo color.RGBA = color.RGBA{61, 60, 54, 255}
+		draw.Draw(canvas, canvas.Bounds(), &image.Uniform{sRGBBackgroundOfLogo}, image.Point{}, draw.Src)
 
-	offsetX := (screenWidth - imgWidth) / 2
-	offsetY := (screenHeight - imgHeight) / 2
+		offsetX := (screenWidth - imgWidth) / 2
+		offsetY := (screenHeight - imgHeight) / 2
+		dstRect := image.Rect(offsetX, offsetY, offsetX+imgWidth, offsetY+imgHeight)
+		draw.Draw(canvas, dstRect, app.pImage, app.pImage.Bounds().Min, draw.Over)
 
-	dstRect := image.Rect(offsetX, offsetY, offsetX+imgWidth, offsetY+imgHeight)
-	// 居中绘制，不做缩放；超出画布部分会自动裁剪
-	draw.Draw(canvas, dstRect, app.pImage, app.pImage.Bounds().Min, draw.Over)
-
-	if os.Getenv(ENV_OPENFDE_UPGRADING) == "1" {
-		fontSize := float64(app.height) * 0.06
-		if fontSize < 56 {
-			fontSize = 56
-		}
-		canvas = DrawInstallingText(canvas, "Upgrading", fontSize)
+		app.baseFrame = image.NewRGBA(canvas.Bounds())
+		draw.Draw(app.baseFrame, canvas.Bounds(), canvas, canvas.Bounds().Min, draw.Src)
 	}
 
+	if os.Getenv(ENV_OPENFDE_UPGRADING) == "1" {
+		return renderUpgradeFrame(canvas, app.frameIndex)
+	}
 	return canvas
+}
+
+// refreshUpgradeFrame 由定时器调用，生成下一帧动画并提交到 Wayland surface。
+func (app *appState) refreshUpgradeFrame() {
+	app.drawMu.Lock()
+	defer app.drawMu.Unlock()
+	app.frameIndex++
+	app.frame = app.createLetterboxedFrame()
+	buffer := app.drawFrame()
+	app.surface.Attach(buffer, 0, 0)
+	app.surface.Commit()
 }
 
 func (app *appState) HandleToplevelClose(_ xdg_shell.ToplevelCloseEvent) {

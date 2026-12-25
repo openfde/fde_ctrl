@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"bufio"
+	"time"
 
 	"github.com/BurntSushi/xgb"
 	"github.com/BurntSushi/xgb/randr"
@@ -188,7 +189,11 @@ func (logo *X11Logo) Show() {
 	// 此时 screenX, screenY 均为 0
 	screenWidthGlobal, screenHeightGlobal = screenWidth, screenHeight
 
-	img := CenterTileOpenFDE(int(screenWidth), int(screenHeight))
+	base := loadUpgradeBase(int(screenWidth), int(screenHeight))
+	if base == nil {
+		return
+	}
+	img := renderUpgradeFrame(base, 0)
 
 	visual, depth := screen.RootVisual, screen.RootDepth
 
@@ -418,22 +423,23 @@ Depths:
 		xproto.GcGraphicsExposures, []uint32{0})
 
 	bounds := img.Bounds()
+	var paintPixmap func(image.Image)
 
 	if err := shm.Init(X); err != nil {
 		logger.Error("init_mit_shm", nil, err)
 		return
-		// We're being lazy and resolve the 1<<16 limit of requests by sending
-		// a row at a time. The encoding is also done inefficiently.
-		// Also see xgbutil/xgraphics/xsurface.go.
+		// fallback: 逐行 PutImage（动画帧同样复用该闭包）
 		row := make([]byte, bounds.Dx()*4)
-		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				encoding.PutUint32(row[x*4:], format.transform(img.At(x, y)))
+		paintPixmap = func(frame image.Image) {
+			for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+				for x := bounds.Min.X; x < bounds.Max.X; x++ {
+					encoding.PutUint32(row[x*4:], format.transform(frame.At(x, y)))
+				}
+				_ = xproto.PutImage(X, xproto.ImageFormatZPixmap,
+					xproto.Drawable(pixid), cid, uint16(bounds.Dx()), 1,
+					0, int16(y),
+					0, depth, row)
 			}
-			_ = xproto.PutImage(X, xproto.ImageFormatZPixmap,
-				xproto.Drawable(pixid), cid, uint16(bounds.Dx()), 1,
-				0, int16(y),
-				0, depth, row)
 		}
 	} else {
 		rep, err := shm.QueryVersion(X).Reply()
@@ -454,8 +460,6 @@ Depths:
 		shmID := int(C.shmget(C.IPC_PRIVATE,
 			C.size_t(shmSize), C.IPC_CREAT|0777))
 		if shmID == -1 {
-			// TODO: We should handle this case by falling back to PutImage,
-			// if only because the allocation may hit a system limit.
 			logger.Error("shmget", nil, errors.New("shmget failed"))
 			return
 		}
@@ -466,13 +470,6 @@ Depths:
 
 		data := *(*[]byte)(unsafe.Pointer(&reflect.SliceHeader{
 			Data: uintptr(dataRaw), Len: shmSize, Cap: shmSize}))
-		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-			row := data[y*bounds.Dx()*4:]
-			for x := bounds.Min.X; x < bounds.Max.X; x++ {
-				encoding.PutUint32(row[x*4:], format.transform(img.At(x, y)))
-			}
-		}
-
 		segid, err := shm.NewSegId(X)
 		if err != nil {
 			logger.Error("new_segid", nil, err)
@@ -486,12 +483,21 @@ Depths:
 			return
 		}
 
-		_ = shm.PutImage(X, xproto.Drawable(pixid), cid,
-			uint16(bounds.Dx()), uint16(bounds.Dy()), 0, 0,
-			uint16(bounds.Dx()), uint16(bounds.Dy()), 0, 0,
-			depth, xproto.ImageFormatZPixmap,
-			0 /* SendEvent */, segid, 0 /* Offset */)
+		paintPixmap = func(frame image.Image) {
+			for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+				row := data[y*bounds.Dx()*4:]
+				for x := bounds.Min.X; x < bounds.Max.X; x++ {
+					encoding.PutUint32(row[x*4:], format.transform(frame.At(x, y)))
+				}
+			}
+			_ = shm.PutImage(X, xproto.Drawable(pixid), cid,
+				uint16(bounds.Dx()), uint16(bounds.Dy()), 0, 0,
+				uint16(bounds.Dx()), uint16(bounds.Dy()), 0, 0,
+				depth, xproto.ImageFormatZPixmap,
+				0 /* SendEvent */, segid, 0 /* Offset */)
+		}
 	}
+	paintPixmap(img)
 	// 用于存储窗口当前尺寸（缓存，在 Expose 中也会实时获取）
 	var winWidth, winHeight uint16 = windowWidth, windowHeight
 
@@ -510,14 +516,35 @@ Depths:
 			X.Close()
 		}
 	}()
+	upgrading := os.Getenv(ENV_OPENFDE_UPGRADING) == "1"
+	frame := 0
+	lastFrame := time.Now()
 	for {
-		ev, xerr := X.WaitForEvent()
+		var ev xgb.Event
+		var xerr error
+		if upgrading {
+			ev, xerr = X.PollForEvent()
+		} else {
+			ev, xerr = X.WaitForEvent()
+		}
 		if xerr != nil {
 			logger.Error("x_event", nil, xerr)
 			return
 		}
 		if ev == nil {
-			return
+			if !upgrading {
+				return
+			}
+			if time.Since(lastFrame) >= upgradeFrameInterval {
+				frame++
+				paintPixmap(renderUpgradeFrame(base, frame))
+				_ = render.Composite(X, render.PictOpSrc,
+					pixpicid, render.PictureNone, pid,
+					0, 0, 0, 0, 0, 0, winWidth, winHeight)
+				lastFrame = time.Now()
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
 		}
 
 		//log.Printf("Event: %s\n", ev)

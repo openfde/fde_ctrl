@@ -199,7 +199,11 @@ func (logo *X11Logo) showWithPutImage() {
 
 	nvScreenW, nvScreenH = screenWidth, screenHeight
 
-	img := CenterTileOpenFDE(int(screenWidth), int(screenHeight))
+	base := loadUpgradeBase(int(screenWidth), int(screenHeight))
+	if base == nil {
+		return
+	}
+	img := renderUpgradeFrame(base, 0)
 	if img == nil {
 		// 背景图 /usr/share/backgrounds/openfde.png 打不开或解码失败时直接不建窗：
 		// 否则会建出一块只有黑底的 splash 窗，挡在桌面上。
@@ -415,6 +419,9 @@ func (logo *X11Logo) showWithPutImage() {
 	}
 	nvMu.Unlock()
 
+	upgrading := os.Getenv(ENV_OPENFDE_UPGRADING) == "1"
+	frame := 0
+	lastFrame := time.Now()
 loop:
 	for {
 		ev, xerr := X.PollForEvent()
@@ -427,6 +434,13 @@ loop:
 			case <-cancelCh:
 				break loop
 			default:
+			}
+			if upgrading && time.Since(lastFrame) >= upgradeFrameInterval {
+				frame++
+				pixbuf = buildImageBuffer(renderUpgradeFrame(base, frame), int(windowWidth), int(windowHeight),
+					bpp, setup.ImageByteOrder, rm, rs, gm, gs, bm, bs)
+				drawAll()
+				lastFrame = time.Now()
 			}
 			// xgb 没有「同时等多个条件」的接口，这里 10ms 轮询一次关闭信号
 			time.Sleep(10 * time.Millisecond)
