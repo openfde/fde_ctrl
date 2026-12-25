@@ -193,7 +193,7 @@ func (logo *X11Logo) Show() {
 	if base == nil {
 		return
 	}
-	img := renderUpgradeFrame(base, 0)
+	var img image.Image = renderUpgradeFrame(base, 0)
 
 	visual, depth := screen.RootVisual, screen.RootDepth
 
@@ -430,10 +430,10 @@ Depths:
 		return
 		// fallback: 逐行 PutImage（动画帧同样复用该闭包）
 		row := make([]byte, bounds.Dx()*4)
-		paintPixmap = func(frame image.Image) {
+		paintPixmap = func(pic image.Image) {
 			for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 				for x := bounds.Min.X; x < bounds.Max.X; x++ {
-					encoding.PutUint32(row[x*4:], format.transform(frame.At(x, y)))
+					encoding.PutUint32(row[x*4:], format.transform(pic.At(x, y)))
 				}
 				_ = xproto.PutImage(X, xproto.ImageFormatZPixmap,
 					xproto.Drawable(pixid), cid, uint16(bounds.Dx()), 1,
@@ -483,11 +483,11 @@ Depths:
 			return
 		}
 
-		paintPixmap = func(frame image.Image) {
+		paintPixmap = func(pic image.Image) {
 			for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 				row := data[y*bounds.Dx()*4:]
 				for x := bounds.Min.X; x < bounds.Max.X; x++ {
-					encoding.PutUint32(row[x*4:], format.transform(frame.At(x, y)))
+					encoding.PutUint32(row[x*4:], format.transform(pic.At(x, y)))
 				}
 			}
 			_ = shm.PutImage(X, xproto.Drawable(pixid), cid,
