@@ -388,7 +388,7 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	fillBottom := color.RGBA{43, 127, 209, 255}
 	fillHighlight := color.RGBA{184, 228, 255, 255}
 	fillShade := color.RGBA{36, 105, 176, 255}
-	sheenColor := color.RGBA{224, 244, 255, 255}
+	accentColor := color.RGBA{135, 233, 216, 255}
 
 	fillGrad := func(t float64) color.RGBA {
 		if t < 0.5 {
@@ -423,34 +423,43 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		fillW := innerW * percent / 100
 		fillRect := image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+fillW, inner.Max.Y)
 		drawChunk(fillRect)
-		// 横向淡入淡出的柔和高光缓慢扫过填充区，标题保持完全静止。
-		sheenW := innerW / 4
-		if sheenW < 48 {
-			sheenW = 48
+		// 第二层动态：在 0..percent 已填充区间内，用另一种颜色做柔和光带往返流动，
+		// 这样即使百分比长时间不动，也能看出安装仍在进行。
+		bandW := fillW / 3
+		if bandW < 36 {
+			bandW = 36
 		}
-		travel := fillW + sheenW
-		pos := (frame * 6) % travel
-		sx0 := fillRect.Min.X + pos - sheenW
-		cr := fillRadius
-		if cr > fillW/2 {
-			cr = fillW / 2
+		if bandW > fillW {
+			bandW = fillW
 		}
-		x0 := fillRect.Min.X + cr
-		x1 := fillRect.Max.X - cr
-		if x0 < sx0 {
-			x0 = sx0
-		}
-		if x1 > sx0+sheenW {
-			x1 = sx0 + sheenW
-		}
-		if x1 > x0 {
-			for x := x0; x < x1; x++ {
-				alpha := math.Sin(math.Pi*float64(x-sx0)/float64(sheenW)) * 0.32
-				if alpha <= 0 {
-					continue
-				}
-				for y := inner.Min.Y + 2; y < inner.Max.Y-2; y++ {
-					blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), sheenColor, alpha)
+		travel := fillW - bandW
+		if travel > 0 {
+			phase := frame % 24
+			if phase > 12 {
+				phase = 24 - phase
+			}
+			bx0 := fillRect.Min.X + travel*phase/12
+			cr := fillRadius
+			if cr > fillW/2 {
+				cr = fillW / 2
+			}
+			x0 := fillRect.Min.X + cr
+			x1 := fillRect.Max.X - cr
+			if x0 < bx0 {
+				x0 = bx0
+			}
+			if x1 > bx0+bandW {
+				x1 = bx0 + bandW
+			}
+			if x1 > x0 {
+				for x := x0; x < x1; x++ {
+					alpha := math.Sin(math.Pi*float64(x-bx0)/float64(bandW)) * 0.45
+					if alpha <= 0 {
+						continue
+					}
+					for y := inner.Min.Y + 2; y < inner.Max.Y-2; y++ {
+						blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), accentColor, alpha)
+					}
 				}
 			}
 		}
@@ -468,19 +477,18 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		drawChunk(image.Rect(cx, inner.Min.Y, cx+chunkW, inner.Max.Y))
 	}
 
+	// 百分比放到进度条上方居中；动态效果由进度条内的往返高光单独承担。
 	if known {
+		pctFace := getUpgradeFont(float64(barH) * 1.6)
 		pctText := strconv.Itoa(percent) + "%"
-		pctFace := getUpgradeFont(float64(barH) * 1.8)
 		pctW := (&font.Drawer{Face: pctFace}).MeasureString(pctText).Round()
-		pctX := barX + barW + 12
-		if pctX+pctW >= b.Dx() {
-			pctX = barX + barW - pctW
-		}
-		// font.Drawer 的 Dot.Y 是基线，按字体度量把文字垂直居中到进度条中线
+		pctX := (b.Dx() - pctW) / 2
+		pctCenterY := (titleY + barY) / 2
+		// font.Drawer 的 Dot.Y 是基线，按字体度量把文字中心对齐到 pctCenterY
 		m := pctFace.Metrics()
 		ascent := int(float64(m.Ascent) / 64)
 		descent := int(float64(m.Descent) / 64)
-		pctY := barY + barH/2 + (ascent+descent)/2
+		pctY := pctCenterY + (ascent+descent)/2
 		drawTextWithShadow(dst, pctText, pctFace, pctX, pctY)
 	}
 	return dst
