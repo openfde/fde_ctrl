@@ -269,6 +269,64 @@ func drawTextWithShadow(dst *image.RGBA, text string, face font.Face, x, y int) 
 	d.DrawString(text)
 }
 
+// drawThinnedText 将文字绘到临时灰度掩码后做轻微腐蚀，使笔画约收细 10%，
+// 再以不透明方式合成到 dst（阴影 + 白色正文），最终帧 alpha 恒为 255。
+func drawThinnedText(dst *image.RGBA, text string, face font.Face, x, y int) {
+	m := face.Metrics()
+	ascent := int(float64(m.Ascent) / 64)
+	descent := int(float64(m.Descent) / 64)
+	w := (&font.Drawer{Face: face}).MeasureString(text).Ceil() + 8
+	h := ascent - descent + 8
+	if w <= 8 || h <= 8 {
+		return
+	}
+	mask := image.NewAlpha(image.Rect(0, 0, w, h))
+	d := &font.Drawer{
+		Dst:  mask,
+		Src:  image.NewUniform(color.Alpha{A: 255}),
+		Face: face,
+		Dot:  fixed.P(4, 4+ascent),
+	}
+	d.DrawString(text)
+
+	thin := image.NewAlpha(mask.Bounds())
+	for py := 1; py < h-1; py++ {
+		for px := 1; px < w-1; px++ {
+			c := mask.AlphaAt(px, py).A
+			mn := c
+			for _, o := range [][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
+				if v := mask.AlphaAt(px+o[0], py+o[1]).A; v < mn {
+					mn = v
+				}
+			}
+			thin.SetAlpha(px, py, color.Alpha{A: uint8(float64(c)*0.45 + float64(mn)*0.55)})
+		}
+	}
+
+	composite := func(ox, oy int, col color.RGBA) {
+		b := dst.Bounds()
+		for py := 0; py < h; py++ {
+			ty := y - (4 + ascent) + py + oy
+			if ty < b.Min.Y || ty >= b.Max.Y {
+				continue
+			}
+			for px := 0; px < w; px++ {
+				a := thin.AlphaAt(px, py).A
+				if a == 0 {
+					continue
+				}
+				tx := x - 4 + px + ox
+				if tx < b.Min.X || tx >= b.Max.X {
+					continue
+				}
+				blendOpaquePixel(dst.Pix, dst.PixOffset(tx, ty), col, float64(a)/255)
+			}
+		}
+	}
+	composite(2, 2, color.RGBA{32, 32, 32, 255})
+	composite(0, 0, color.RGBA{255, 255, 255, 255})
+}
+
 // DrawInstallingText overlays centered bottom text with a subtle shadow.
 func DrawInstallingText(src image.Image, text string, fontSize float64) *image.RGBA {
 	b := src.Bounds()
@@ -381,7 +439,7 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 	}
 	titleW := (&font.Drawer{Face: face}).MeasureString(title).Round()
 	titleX := (b.Dx() - titleW) / 2
-	drawTextWithShadow(dst, title, face, titleX, titleY)
+	drawThinnedText(dst, title, face, titleX, titleY)
 
 	// 进度条：圆角外框 + 凹槽 + 渐变 chunk + 柔和高光
 	percent, known := readUpgradeProgress()
@@ -455,7 +513,8 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		fillW := innerW * percent / 100
 		fillRect := image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+fillW, inner.Max.Y)
 		drawChunk(fillRect)
-		// 第二层动态：在 0..percent 已填充区间内，一段与蓝色条等高的短矩形亮段左右往返。
+		// 第二层动态：在 0..percent 已填充区间内，一段中间与蓝色条等高、
+		// 两端收成圆润尖头的柳叶形亮段左右往返。
 		segW := fillW / 5
 		if segW < 18 {
 			segW = 18
@@ -472,28 +531,46 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 			if phase > 12 {
 				phase = 24 - phase
 			}
-			sx0 := float64(fillRect.Min.X) + float64(travel)*float64(phase)/12
+			cx := float64(fillRect.Min.X) + float64(segW)/2 + float64(travel)*float64(phase)/12
+			halfSeg := float64(segW) / 2
+			cy := float64(inner.Min.Y+inner.Max.Y) / 2
+			halfBar := float64(innerH) / 2
 			cr := fillRadius
 			if cr > fillW/2 {
 				cr = fillW / 2
 			}
 			x0 := fillRect.Min.X + cr
 			x1 := fillRect.Max.X - cr
-			if low := int(sx0); low > x0 {
+			if low := int(cx - halfSeg); low > x0 {
 				x0 = low
 			}
-			if high := int(sx0 + float64(segW)); high < x1 {
+			if high := int(cx + halfSeg) + 1; high < x1 {
 				x1 = high
 			}
 			for x := x0; x < x1; x++ {
-				// 仅两端 2px 柔化，主体为等高实心亮段
-				u := (float64(x) + 0.5 - sx0) / float64(segW)
-				fade := math.Min(1, math.Min(u, 1-u)*float64(segW)/2)
-				if fade <= 0 {
+				u := (float64(x) + 0.5 - cx) / halfSeg
+				if u < -1 || u > 1 {
 					continue
 				}
-				for y := inner.Min.Y; y < inner.Max.Y; y++ {
-					blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), accentColor, 0.8*fade)
+				// 椭圆收尖：中部达到蓝色条全高，两端平滑收成圆润尖头
+				hh := halfBar * math.Sqrt(1-u*u)
+				if hh < 0.5 {
+					continue
+				}
+				y0 := int(math.Ceil(cy - hh - 0.5))
+				y1 := int(math.Floor(cy + hh + 0.5))
+				if y0 < inner.Min.Y {
+					y0 = inner.Min.Y
+				}
+				if y1 > inner.Max.Y {
+					y1 = inner.Max.Y
+				}
+				for y := y0; y < y1; y++ {
+					cov := math.Min(1, hh-math.Abs(float64(y)+0.5-cy)+0.5)
+					if cov <= 0 {
+						continue
+					}
+					blendOpaquePixel(dst.Pix, dst.PixOffset(x, y), accentColor, 0.85*cov)
 				}
 			}
 		}
@@ -523,7 +600,7 @@ func renderUpgradeFrame(base *image.RGBA, frame int) *image.RGBA {
 		ascent := int(float64(m.Ascent) / 64)
 		descent := int(float64(m.Descent) / 64)
 		pctY := pctCenterY + (ascent+descent)/2
-		drawTextWithShadow(dst, pctText, pctFace, pctX, pctY)
+		drawThinnedText(dst, pctText, pctFace, pctX, pctY)
 	}
 	return dst
 }
