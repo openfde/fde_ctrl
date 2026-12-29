@@ -47,6 +47,9 @@ func (impl AppNotify) NotifyHandler(c *gin.Context) {
 		response.Response(c, nil)
 		return
 	}
+	// An install/uninstall notification is also a rescan hint: the software
+	// center knows a package just changed, inotify covers everyone else.
+	requestAppRescan()
 	if len(request.Status) == 0 {
 		var simpleRequest AppNotifyRequestSimple
 		simpleRequest = AppNotifyRequestSimple{

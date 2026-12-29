@@ -24,6 +24,9 @@ func Setup(r *gin.Engine, app string, configure conf.Configure, mode windows_man
 	pm.Init(mode)
 	group := r.Group("/api")
 	linuxApps.Scan()
+	// Arm the background app list watcher after the initial scan so newly
+	// installed Linux apps show up without an fde_ctrl restart.
+	startAppsWatcher(&linuxApps)
 	userManager := UserManager{}
 	userManager.Init(app)
 	var controllers []Controller
