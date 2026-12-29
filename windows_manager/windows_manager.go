@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -21,7 +22,17 @@ const DESKTOP_MODE_SHARED FDEMode = "shared"           // start by manual on ubu
 const SocketCustomName = "fde-wayland-0"
 const SocketDefaultName = "wayland-0"
 
+const ENV_FDE_DRM_SESSION = "FDE_DRM_SESSION"
+
 var fdeMode FDEMode = DESKTOP_MODE_ENVIRONMENT
+
+// IsDirectDRMSession reports whether Android presents directly through
+// DRM/KMS without a host Wayland compositor. In that mode fde_ctrl must not
+// wait for a Wayland socket or pass one to waydroid/logo clients.
+func IsDirectDRMSession() bool {
+	value := os.Getenv(ENV_FDE_DRM_SESSION)
+	return value == "1" || strings.EqualFold(value, "true")
+}
 
 type WindowsManager interface {
 	Start(mainCtx context.Context, mainCtxCancelFunc context.CancelFunc, socket string) (*exec.Cmd, error)
@@ -34,6 +45,10 @@ func GetFDEMode() FDEMode {
 func Start(mainCtx context.Context, mainCtxCancelFunc context.CancelFunc, mode FDEMode) (cmdWinMan *exec.Cmd, socket string, err error) {
 	var wm WindowsManager
 	fdeMode = mode
+	if IsDirectDRMSession() {
+		logger.Info("direct_drm_session", "skip wayland display wait")
+		return nil, "", nil
+	}
 	userID := os.Getuid()
 	//todo the wayland display could be wayland-1 or n not only just wayland-0
 	path := "/run/user/" + fmt.Sprint(userID)

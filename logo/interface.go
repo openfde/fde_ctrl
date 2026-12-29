@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"fde_ctrl/logger"
+	"fde_ctrl/windows_manager"
 	"os/exec"
 
 
@@ -29,6 +30,10 @@ type Logo interface {
 
 
 func ShowLogo(xdgSessionType string) {
+	if windows_manager.IsDirectDRMSession() {
+		logger.Info("skip_logo_direct_drm", xdgSessionType)
+		return
+	}
 	var logo Logo
 	if xdgSessionType == "wayland" {
 		logo = &WaylandLogo{}
@@ -39,6 +44,10 @@ func ShowLogo(xdgSessionType string) {
 }
 
 func DismissLogo(xdgSessionType string) {
+	if windows_manager.IsDirectDRMSession() {
+		signalWelcomeReady()
+		return
+	}
 	var logo Logo
 	if xdgSessionType == "wayland" {
 		logo = &WaylandLogo{}

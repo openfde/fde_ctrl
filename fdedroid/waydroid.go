@@ -64,7 +64,10 @@ func (fdedroid *Waydroid) Start(mainCtx context.Context, mainCtxCancelFunc conte
 	} else {
 		cmdWaydroid = exec.CommandContext(mainCtx, "waydroid", "show-full-ui")
 	}
-	cmdWaydroid.Env = append(os.Environ(), "WAYLAND_DISPLAY="+socket)
+	cmdWaydroid.Env = os.Environ()
+	if socket != "" {
+		cmdWaydroid.Env = append(cmdWaydroid.Env, "WAYLAND_DISPLAY="+socket)
+	}
 	// logger.Error("before waydroid_start", "run", nil)
 	// var stdout, stderr io.ReadCloser
 	// stdout, err = cmdWaydroid.StdoutPipe()

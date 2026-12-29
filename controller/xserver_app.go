@@ -47,10 +47,15 @@ const FDE_SERVER = "com.fde.x11.xserver"
 func constructXServerstartup(name, path, display, serverName, pwd string) (bashFile string, err error) {
 	path = removeDesktopArgs(path)
 	data := []byte("#!/bin/bash\n" +
+		"unset WAYLAND_DISPLAY WAYLAND_SOCKET\n" +
+		"export XDG_SESSION_TYPE=x11\n" +
 		"export GDK_BACKEND=x11\n" +
-		"export QT_QPA_PLATFORM=xcb\n")
+		"export QT_QPA_PLATFORM=xcb\n" +
+		"export SDL_VIDEODRIVER=x11\n" +
+		"export MOZ_ENABLE_WAYLAND=0\n" +
+		"export ELECTRON_OZONE_PLATFORM_HINT=x11\n")
 
-	if display == ":1001" {
+	if display == FDE_DISPLAY {
 		data = append(data, []byte("export DISPLAY="+display+"\n")...)
 	} else {
 		data = append(data, []byte("export DISPLAY="+os.Getenv("DISPLAY")+"\n")...)
@@ -266,6 +271,9 @@ func (impl XserverAppImpl) startApp(app, path, display, workingDir string, witho
 			}
 		}
 		if strings.Contains(v, "DISPLAY") {
+			continue
+		}
+		if strings.HasPrefix(v, "WAYLAND_SOCKET=") || strings.HasPrefix(v, "XDG_SESSION_TYPE=") {
 			continue
 		}
 		cmdApp.Env = append(cmdApp.Env, v)
