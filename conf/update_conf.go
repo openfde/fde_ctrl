@@ -84,8 +84,8 @@ func VersionCurrentRead() (currentVersion string, err error) {
 	} else {
 		lines := string(data)
 		for _, line := range strings.Split(lines, "\n") {
-			if strings.HasPrefix(line, "ro.openfde.version=") {
-				currentVersion = strings.TrimPrefix(line, "ro.openfde.version=")
+			if strings.HasPrefix(line, "ro.vendor.system.version=") {
+				currentVersion = strings.TrimPrefix(line, "ro.vendor.system.version=")
 				currentVersion = strings.TrimSpace(currentVersion)
 				logger.Info("read_openfde_curr_version", currentVersion)
 				break
